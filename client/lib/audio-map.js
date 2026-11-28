@@ -23,6 +23,17 @@ export const VOICE = Object.freeze({
   collision: { level: 0.9, cutoffHz: 400, sweepFromHz: 90, sweepToHz: 35, durS: 0.3, reverbWet: 0.25 },
 });
 
+/** How long a voice keeps running after its envelope reaches silence. */
+export const VOICE_TAIL_S = 0.05;
+
+/**
+ * How long one echo voice really lasts, attack to stop. The voice limiter and
+ * the engine must both use this, or more voices sound than the limiter allows.
+ */
+export function echoVoiceSeconds(cfg = CONFIG) {
+  return VOICE.echo.attackS + cfg.ECHO_DECAY + VOICE_TAIL_S;
+}
+
 // --- Small helpers ---------------------------------------------------------
 
 /** Doppler ratio clamped to the configured range. */
@@ -220,7 +231,7 @@ export function simulateVoices(events, { windowMs, maxPerWindow, maxTotal, voice
 }
 
 /** PARTS.md C.3 signature: the events that actually get played, in order. */
-export function selectVoices(events, windowMs, maxPerWindow, maxTotal, voiceMs = CONFIG.ECHO_DECAY * 1000) {
+export function selectVoices(events, windowMs, maxPerWindow, maxTotal, voiceMs = echoVoiceSeconds() * 1000) {
   return simulateVoices(events, { windowMs, maxPerWindow, maxTotal, voiceMs }).map((v) => v.event);
 }
 

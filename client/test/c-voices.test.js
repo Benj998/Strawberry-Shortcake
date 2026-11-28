@@ -79,3 +79,14 @@ test("silent echoes (strength 0) never take a voice", () => {
   const { play } = lim.offer([{ strength: 0 }, { strength: 0 }, { strength: 0 }, { strength: 0.1 }], 0);
   assert.deepEqual(play.map((p) => p.event.strength), [0.1]);
 });
+
+test("the limiter's voice length is the engine's real voice length", async () => {
+  const { echoVoiceSeconds, VOICE, VOICE_TAIL_S } = await import("../lib/audio-map.js");
+  assert.equal(echoVoiceSeconds(), VOICE.echo.attackS + CONFIG.ECHO_DECAY + VOICE_TAIL_S);
+  // Default selectVoices uses it: two full windows of equal echoes 640 ms apart overlap.
+  const events = [
+    ...Array.from({ length: 12 }, (_, i) => ({ at: Math.floor(i / 3) * 100, strength: 0.2 })),
+    { at: 640, strength: 0.2 }, // the first voices (started at 0) are still sounding at 640 ms
+  ];
+  assert.equal(selectVoices(events, WINDOW, PER_WINDOW, TOTAL).length, 12);
+});

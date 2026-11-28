@@ -20,7 +20,9 @@ import {
   thumpParams,
   listenerOrientation,
   createVoiceLimiter,
+  echoVoiceSeconds,
   makeImpulse,
+  VOICE_TAIL_S,
 } from "./lib/audio-map.js";
 
 const cfg = CONFIG;
@@ -42,6 +44,7 @@ let echoLimiter = null;
 let pendingEchoes = [];
 const echoVoices = new Map(); // limiter id -> stop()
 let torpedo = null; // the one persistent torpedo voice (see updateTorpedo)
+let muted = false; // remembered so setMuted() before initAudio() still applies
 const stats = { echoesOffered: 0, echoesPlayed: 0, echoesStolen: 0 };
 
 // --- Public API ------------------------------------------------------------------
@@ -62,14 +65,16 @@ export async function initAudio() {
     windowMs: cfg.VOICE_WINDOW * 1000,
     maxPerWindow: cfg.VOICE_MAX_PER_WINDOW,
     maxTotal: cfg.VOICE_MAX_TOTAL,
-    voiceMs: cfg.ECHO_DECAY * 1000,
+    voiceMs: echoVoiceSeconds(cfg) * 1000, // the real lifetime, see playFor
   });
   placeListener(0, true);
+  bus.mute.gain.value = muted ? 0 : 1;
   await ctx.resume();
 }
 
 /** Silences (or restores) everything within a few milliseconds. */
-export function setMuted(muted) {
+export function setMuted(value) {
+  muted = Boolean(value);
   if (!ctx) return;
   bus.mute.gain.setTargetAtTime(muted ? 0 : 1, ctx.currentTime, 0.005);
 }
@@ -88,7 +93,7 @@ export function playOwnPing() {
   out.connect(bus.dry);
 
   const thump = oscillator("sine", 150);
-  thump.frequency.exponentialRampToValueAtTime(55, t + 0.18);
+  sweep(thump.frequency, 150, 55, t, 0.18);
   const thumpEnv = gainNode(0);
   envelope(thumpEnv.gain, 1, 0.004, 0.2, t);
   thump.connect(thumpEnv).connect(out);
@@ -281,7 +286,7 @@ function playThump(p) {
   envelope(env.gain, p.gain, 0.005, p.durS, t);
 
   const sine = oscillator("sine", p.sweepFromHz);
-  sine.frequency.exponentialRampToValueAtTime(p.sweepToHz, t + p.durS);
+  sweep(sine.frequency, p.sweepFromHz, p.sweepToHz, t, p.durS);
 
   const noise = ctx.createBufferSource();
   noise.buffer = noiseBuffer;
@@ -425,6 +430,12 @@ function envelope(param, peak, attackS, decayS, t0) {
   param.exponentialRampToValueAtTime(SILENT, t0 + attackS + decayS);
 }
 
+/** Exponential glide from `from` to `to`, starting exactly at t0. */
+function sweep(param, from, to, t0, durationS) {
+  param.setValueAtTime(from, t0); // anchor, or the ramp's start time is browser-dependent
+  param.exponentialRampToValueAtTime(to, t0 + durationS);
+}
+
 /** Freezes a param at its current value so new automation starts from there. */
 function holdAt(param, t) {
   if (param.cancelAndHoldAtTime) {
@@ -447,7 +458,7 @@ function glide(param, value, t, smoothingS) {
  * disconnects everything so finished voices are garbage collected.
  */
 function playFor(sources, t, durationS, otherNodes, onEnded) {
-  const stopAt = t + durationS + 0.05;
+  const stopAt = t + durationS + VOICE_TAIL_S;
   for (const s of sources) {
     s.start(t);
     s.stop(stopAt);
