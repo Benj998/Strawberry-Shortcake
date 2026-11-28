@@ -44,6 +44,7 @@ export const CONFIG = Object.freeze({
   TORP_BLAST: 25,
   TORP_NOISE_INTERVAL: 0.05, // heard {kind:"torpedo"} cadence (heard where the torpedo is now)
   TORP_NOISE_HISTORY: 2, // seconds of position history kept per torpedo
+  TORP_NOISE_REF_DIST: 60, // torpedo noise halves (roughly) every time distance passes this again: loud close, faint far
 
   // --- World (PLAN 5.5) ---
   ROCK_COUNT: [8, 12],

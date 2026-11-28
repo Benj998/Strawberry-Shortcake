@@ -141,3 +141,17 @@ test("27b. torpedo speed tracks the speed of sound: min(TORP_SPEED, TORP_SPEED_R
     assert.ok(expected < C, "slower than sound");
   }
 });
+
+test("27c. torpedo noise is much louder close by than far away", () => {
+  // A torpedo flying straight at a listener 500 units away: compare far and near.
+  const sim = placed({ subs: [{ x: 100, y: 400, h: 0 }, { x: 600, y: 400, h: Math.PI }] });
+  sim.fire(0);
+  const noise = heardOf(run(sim, 5)[1], "torpedo");
+  const ref = cfg.TORP_NOISE_REF_DIST;
+  const at = (d) => 0.6 * (ref / (ref + d)) * Math.exp(-cfg.ALPHA * d);
+  const far = noise[0];
+  const near = noise.at(-1);
+  approx(far.strength, at(500 - cfg.SUB_RADIUS - cfg.TORP_SPEED * cfg.TORP_NOISE_INTERVAL), 1e-3, "far");
+  assert.ok(near.strength / far.strength > 5, `near/far = ${(near.strength / far.strength).toFixed(1)}`);
+  for (let k = 1; k < noise.length; k++) assert.ok(noise[k].strength > noise[k - 1].strength, "rises steadily as it closes");
+});

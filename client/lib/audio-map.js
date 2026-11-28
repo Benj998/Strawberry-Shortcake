@@ -18,7 +18,9 @@ export const VOICE = Object.freeze({
   loudnessExponent: 0.6, // gain = strength^0.6: weak echoes stay audible, order is kept
   echo: { level: 0.9, harmonicGain: 0.15, reverbWet: 0.55, attackS: 0.005 },
   enemyPing: { level: 1.0, squareMix: 0.35, attackS: 0.002 },
-  torpedo: { level: 0.7, noiseMix: 0.3 },
+  // loudnessExponent 1: the torpedo's loudness follows its distance directly (no
+  // compression), so you can hear how close it is.
+  torpedo: { level: 0.8, noiseMix: 0.3, loudnessExponent: 1 },
   launch: { level: 1.0, cutoffHz: 900, sweepFromHz: 120, sweepToHz: 40, durS: 0.6, reverbWet: 0.25 },
   collision: { level: 0.9, cutoffHz: 400, sweepFromHz: 90, sweepToHz: 35, durS: 0.3, reverbWet: 0.25 },
 });
@@ -109,7 +111,7 @@ export function enemyPingParams({ bearing, strength, pitch }, cfg = CONFIG) {
 /** Torpedo whine: frequency follows Doppler, gain follows strength. */
 export function torpedoParams({ bearing, strength, pitch }, cfg = CONFIG) {
   return {
-    gain: VOICE.torpedo.level * loudness(strength),
+    gain: VOICE.torpedo.level * clamp(strength, 0, 1) ** VOICE.torpedo.loudnessExponent,
     freqHz: cfg.TORP_WHINE_BASE * clampPitch(pitch, cfg),
     noiseMix: VOICE.torpedo.noiseMix,
     pos: sourcePos(bearing, cfg.PAN_DISTANCE),

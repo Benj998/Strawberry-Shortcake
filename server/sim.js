@@ -478,7 +478,11 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
   function torpedoNoise(t) {
     const L = subs[1 - t.owner];
     const d = dist(t, L);
-    const strength = TORP_NOISE_POWER * Math.exp(-cfg.ALPHA * d);
+    // Spreading loss (ref / (ref + d)) on top of absorption, so a torpedo is clearly
+    // louder close by than far away; absorption alone barely changes over the arena.
+    const ref = cfg.TORP_NOISE_REF_DIST ?? Infinity;
+    const spread = Number.isFinite(ref) ? ref / (ref + d) : 1;
+    const strength = TORP_NOISE_POWER * spread * Math.exp(-cfg.ALPHA * d);
     if (strength < cfg.HEARD_THRESHOLD || d === 0) return;
     const vr = (t.vx * (L.x - t.x) + t.vy * (L.y - t.y)) / d; // toward the listener
     pending[1 - t.owner].heard.push({
