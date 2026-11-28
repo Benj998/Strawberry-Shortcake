@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SONAR view test</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font: 12px ui-monospace, Menlo, Consolas, monospace; color: #cfeaf2; }
+      canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+      #panel {
+        position: fixed; right: 12px; top: 130px; width: 250px; padding: 10px 12px; background: rgba(0, 10, 14, 0.85);
+        border: 1px solid #2c4650; border-radius: 6px; display: grid; gap: 6px;
+      }
+      #panel button, #panel select { font: inherit; background: #10252c; color: #cfeaf2; border: 1px solid #3d5c66; border-radius: 4px; padding: 4px 6px; cursor: pointer; }
+      #panel .row { display: flex; gap: 6px; flex-wrap: wrap; }
+      #stats { white-space: pre; color: #ffe9a0; }
+      h2 { margin: 0 0 4px; font-size: 13px; }
+    </style>
+  </head>
+  <body>
+    <canvas id="c" tabindex="0"></canvas>
+    <div id="panel">
+      <h2>View test (no server)</h2>
+      <div>A/D turn · W/S thrust · speed holds</div>
+      <div class="row">
+        <button data-scene="fixture">state.play.json</button>
+        <button data-scene="kinds">all kinds</button>
+        <button data-scene="stress">40 items</button>
+        <button data-scene="empty">empty</button>
+      </div>
+      <label><input type="checkbox" id="lit" checked /> only lit items (light rule)</label>
+      <label>phase
+        <select id="phase">
+          <option>play</option><option>wait</option><option>countdown</option><option>over</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="shrink" /> shrinking bounds</label>
+      <div id="stats"></div>
+    </div>
+    <script type="module">
+      import { CONFIG } from "../../shared/config.js";
+      import { createView } from "../view.js";
+      import { drawHud } from "../hud.js";
+      import { minimapShapes, minimapSize, drawMinimap, ARENA } from "../minimap.js";
+      import { drawReveal } from "../reveal.js";
+      import { overlayFor, initialState } from "../state.js";
+      import { inputFromKeys, GAME_KEYS } from "../lib/input.js";
+      import { project, predictYou } from "../lib/view-math.js";
+
+      const canvas = document.getElementById("c");
+      const ctx = canvas.getContext("2d");
+      const statsEl = document.getElementById("stats");
+      const resize = () => { canvas.width = innerWidth; canvas.height = innerHeight; };
+      addEventListener("resize", resize);
+      resize();
+
+      const view = createView(canvas, CONFIG);
+      let you = { x: 200, y: 400, h: 0, speed: 0, hp: 1, cdPing: 0, cdTorp: 4.2 };
+      let items = [];
+      const keys = new Set();
+      addEventListener("keydown", (e) => { if (GAME_KEYS.has(e.code)) { e.preventDefault(); keys.add(e.code); } });
+      addEventListener("keyup", (e) => keys.delete(e.code));
+
+      const fixture = await (await fetch("/fixtures/state.play.json")).json();
+      const result = await (await fetch("/fixtures/result.sample.json")).json();
+
+      function scene(name) {
+        you = { ...you, x: 200, y: 400, h: 0, speed: 0 };
+        if (name === "fixture") items = fixture.visible.map((v) => ({ ...v }));
+        if (name === "empty") items = [];
+        if (name === "kinds") {
+          items = [
+            { id: "r1", kind: "rock", x: 290, y: 360, h: 0 },
+            { id: "w1", kind: "wreck", x: 330, y: 440, h: 0 },
+            { id: "s1", kind: "sub", x: 260, y: 405, h: 1.4 },
+            { id: "f1", kind: "fish", x: 240, y: 390, h: 2.4 },
+            { id: "f2", kind: "fish", x: 244, y: 395, h: 2.5 },
+            { id: "t1", kind: "torpedo", x: 235, y: 415, h: -1.2 },
+            { id: "d1", kind: "decoy", x: 250, y: 420, h: 0 },
+          ];
+        }
+        if (name === "stress") {
+          items = [];
+          const kinds = ["fish", "fish", "fish", "rock", "sub", "torpedo", "wreck", "fish"];
+          for (let i = 0; i < 40; i++) {
+            const a = ((i / 40) - 0.5) * CONFIG.VIEW_FOV * 0.95;
+            const d = 20 + (i * 37) % 75;
+            items.push({ id: `x${i}`, kind: kinds[i % kinds.length], x: you.x + Math.cos(a) * d, y: you.y + Math.sin(a) * d, h: i });
+          }
+        }
+      }
+      document.querySelectorAll("[data-scene]").forEach((b) => b.addEventListener("click", () => { scene(b.dataset.scene); canvas.focus(); }));
+      scene(new URLSearchParams(location.search).get("scene") || "fixture");
+
+      const times = [];
+      let last = performance.now();
+      let phaseSince = 0;
+      let lastPhase = "play";
+      function frame() {
+        const nowMs = performance.now();
+        const dt = Math.min(0.05, (nowMs - last) / 1000);
+        last = nowMs;
+        const now = nowMs / 1000;
+        you = predictYou(you, inputFromKeys(keys), dt, CONFIG, 1);
+
+        const phase = document.getElementById("phase").value;
+        if (phase !== lastPhase) { lastPhase = phase; phaseSince = now; }
+        const shrink = document.getElementById("shrink").checked ? 120 : 0;
+        const bounds = { x0: shrink, y0: shrink, x1: CONFIG.ARENA_W - shrink, y1: CONFIG.ARENA_H - shrink };
+        const visible = document.getElementById("lit").checked ? items.filter((it) => project(it, you, CONFIG).visible) : items;
+        const state = {
+          ...initialState(),
+          you,
+          visible,
+          round: { n: 1, scores: [0, 0], phase, timeLeft: 87, shrink, bounds },
+          phase,
+          phaseSince,
+          result: phase === "over" ? result : null,
+          myIndex: 0,
+        };
+
+        const t0 = performance.now();
+        view.render(state, you, now);
+        const viewMs = performance.now() - t0;
+        drawMinimap(ctx, minimapShapes(you, bounds, ARENA, minimapSize(canvas.height)), 28, 46, { flash: shrink > 0 && Math.floor(now * 3) % 2 === 0 });
+        const overlay = overlayFor(state, now);
+        drawHud(ctx, { state, overlay, W: canvas.width, H: canvas.height, now });
+        if (overlay.reveal) drawReveal(ctx, { result, myIndex: 0, overlayText: overlay.text, W: canvas.width, H: canvas.height });
+        const total = performance.now() - t0;
+
+        times.push(viewMs);
+        if (times.length > 300) times.shift();
+        const sorted = [...times].sort((a, b) => a - b);
+        const p95 = sorted[Math.floor(sorted.length * 0.95)] ?? 0;
+        const avg = times.reduce((a, b) => a + b, 0) / times.length;
+        statsEl.textContent =
+          `${canvas.width}x${canvas.height}\n` +
+          `view avg ${avg.toFixed(2)} ms  p95 ${p95.toFixed(2)} ms\n` +
+          `frame total ${total.toFixed(2)} ms (budget 6)\n` +
+          `items drawn ${view.stats.items}  snow ${view.stats.snow}\n` +
+          `x ${you.x.toFixed(0)} y ${you.y.toFixed(0)} h ${(you.h * 180 / Math.PI).toFixed(0)}°  v ${you.speed.toFixed(1)}`;
+        requestAnimationFrame(frame);
+      }
+      requestAnimationFrame(frame);
+      canvas.focus();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SONAR spectator</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #02070a; overflow: hidden; }
+      canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+      #status { position: fixed; left: 16px; bottom: 12px; font: 13px ui-monospace, Menlo, Consolas, monospace; color: #ffb070; }
+    </style>
+  </head>
+  <body>
+    <canvas id="map"></canvas>
+    <div id="status"></div>
+    <script type="module" src="spectate.js"></script>
+  </body>
+</html>

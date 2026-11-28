@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SONAR</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+      body { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: #cfeaf2; }
+      canvas#view { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; outline: none; }
+      #intro {
+        position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+        gap: 18px; background: radial-gradient(ellipse at center, rgba(0, 30, 40, 0.75), rgba(0, 0, 0, 0.95));
+        text-align: center; padding: 24px; box-sizing: border-box;
+      }
+      #intro[hidden] { display: none; }
+      #intro h1 { margin: 0; font-size: 48px; letter-spacing: 0.4em; font-weight: 600; }
+      #intro p { margin: 0; max-width: 560px; line-height: 1.6; color: #9fc6d2; }
+      #intro kbd { border: 1px solid #4b6f7a; border-radius: 4px; padding: 1px 6px; color: #e6f7fb; }
+      #dive {
+        font: inherit; font-size: 20px; padding: 14px 40px; color: #001218; background: #8fe3f5;
+        border: 0; border-radius: 6px; cursor: pointer; letter-spacing: 0.1em;
+      }
+      #dive:disabled { opacity: 0.6; cursor: wait; }
+      #mute {
+        position: fixed; right: 28px; bottom: 180px; font: inherit; font-size: 12px; padding: 6px 10px;
+        background: rgba(0, 0, 0, 0.6); color: #cfeaf2; border: 1px solid #3d5c66; border-radius: 4px; cursor: pointer;
+      }
+      #status { position: fixed; left: 50%; top: 52px; transform: translateX(-50%); font-size: 13px; color: #ffb070; }
+    </style>
+  </head>
+  <body>
+    <canvas id="view" tabindex="0"></canvas>
+    <div id="status"></div>
+    <button id="mute" hidden>Sound on</button>
+    <div id="intro">
+      <h1>SONAR</h1>
+      <p>Two submarines, one dark arena. Your lamp lights a few metres; everything else is sound, and every sound is old.</p>
+      <p>
+        <kbd>A</kbd>/<kbd>D</kbd> turn &nbsp; <kbd>W</kbd>/<kbd>S</kbd> speed up / slow down &amp; reverse<br />
+        <kbd>Space</kbd> ping &nbsp; <kbd>F</kbd> torpedo (straight ahead, along the crosshair)
+      </p>
+      <p>Echoes come back from where things <em>were</em>. A rising pitch means it is coming toward you. Headphones on.</p>
+      <button id="dive">Click to dive</button>
+    </div>
+    <script type="module" src="main.js"></script>
+  </body>
+</html>
