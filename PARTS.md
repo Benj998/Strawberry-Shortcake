@@ -26,7 +26,7 @@ The player sees a **first-person window** with a short light range, plus a small
 | **B** Client, first-person view, HUD | _name_ | `client/main.js`, `client/net.js`, `client/state.js`, `client/view.js`, `client/hud.js`, `client/minimap.js`, `client/reveal.js`, `client/spectate.*`, `client/lib/` (B files), `client/test/view-test.html`, `tools/mock-server.js` | A mock server replaying fixtures |
 | **C** Spatial audio | _name_ | `client/audio.js`, `client/lib/audio-map.js`, `client/test/audio-test.html` | A standalone test page with fake events |
 
-**Shared (touch only by agreement):** `shared/config.js`, `shared/math.js`, `fixtures/`, and this contract.
+**Shared (touch only by agreement):** `package.json`, `shared/**`, `fixtures/**`, `tools/gen-fixtures.js`, and this contract. Section 1 is implemented as code in those files (see `README.md`, "Contract files"), and `npm run test:shared` checks it.
 
 ---
 
@@ -37,7 +37,7 @@ Everyone reads this section, and nothing in it changes without all three owners 
 ### 1.1 Coordinate and angle conventions
 - `x` right, `y` down. Heading `h` in radians, forward vector `(cos h, sin h)`.
 - Absolute bearing = `atan2(dy, dx)`. Relative angle `rel = wrap(bearing − h)` into [−π, π]. **Positive `rel` means to the right** of the sub, 0 means dead ahead.
-- `shared/math.js` exports `wrapAngle(a)`, `relAngle(dx, dy, h)`, `bearing(from, to)`, `dist(a, b)`, so nobody re-implements these.
+- `shared/math.js` exports `wrapAngle(a)`, `relAngle(dx, dy, h)`, `bearing(from, to)`, `dist(a, b)`, so nobody re-implements these. It also has vectors, ray/segment-circle intersection, `rayRectInside`, a seeded `rng` and `hashString`.
 
 ### 1.2 Controls
 Exactly four actions:
@@ -48,6 +48,8 @@ Exactly four actions:
 | Accelerate forwards / backwards (hold; speed holds when released) | W / S, ↑ / ↓ | `input.thrust = +1 / −1` |
 | Ping (omnidirectional) | Space | `{t:"ping"}` |
 | Fire torpedo (straight ahead along current heading) | F | `{t:"fire"}` |
+
+Key codes (`KeyboardEvent.code`) live in `shared/protocol.js` as `KEY_BINDINGS`.
 
 ### 1.3 WebSocket protocol
 Connection: `ws://HOST:PORT/?room=ID&role=player|spectator`.
@@ -78,6 +80,8 @@ Rules:
 - `pitch` is a frequency ratio (1.0 = unchanged), already clamped to [0.6, 1.6].
 - The enemy's position is **never** sent to a player except through `echoes`, `visible` (inside the light), and (after a round) `result.truth`.
 - Reserved for the deferred decoy feature (do not use yet, do not reuse the names): `{t:"decoy"}`, `you.decoys`, `kind:"decoy"`.
+- `shared/protocol.js` holds the enums, message builders and validators (`validateClientMsg`, `validateState`, `validateResult`, `validateFull`, `validateServerMsg`). A's tests run every outgoing message through them, and B's tests run every fixture through them.
+- **URL layout:** both A's server and B's mock serve `client/` at `/`, `shared/` at `/shared/` and `fixtures/` at `/fixtures/`, using `shared/node/static.js`. Client code imports shared modules with relative paths (`../shared/config.js`).
 
 ### 1.4 Client module API (B ↔ C)
 B calls C. C never touches the network or the game state, it only receives plain values. All directions are **absolute bearings**; C rotates the listener itself.
@@ -95,6 +99,8 @@ export function playLaunch({bearing, strength})
 export function playCollision({bearing, strength})
 ```
 
+The names live in `shared/audio-api.js`. B's tests use its `createAudioSpy()`, and C's tests check `missingAudioExports(await import("../audio.js"))` is empty.
+
 B converts protocol values to these calls in one place (`main.js → dispatch(msg)`):
 - echo → `bearing = bearing(you, e)` (i.e. `atan2(e.y − you.y, e.x − you.x)`)
 - heard → `bearing = h.bearing` (pass through)
@@ -107,6 +113,9 @@ B converts protocol values to these calls in one place (`main.js → dispatch(ms
 - `heard.torpedo-approach.json` — 20 consecutive `heard` messages of a torpedo closing (pitch rising from 1.0 to 1.43)
 - `script.duel.json` — a scripted 60-second timeline `[{at, msg}, …]` for the mock server, including turning in place and reversing
 - `full.sample.json` — spectator message
+- `result.sample.json` — end-of-round reveal
+
+Regenerate with `npm run fixtures` (deterministic). `script.duel.json` frames are at 10 Hz (the real server sends 30 Hz) and the mock replays them by `at`.
 
 Minimal example:
 
@@ -120,7 +129,7 @@ Minimal example:
 
 ### 1.6 Test conventions
 - Use Node's built-in runner: `node --test` (no extra dependencies). Test files live in `server/test/` and `client/test/` and end in `.test.js`.
-- `npm test` runs everything. Each part also has its own script: `npm run test:a`, `test:b`, `test:c`.
+- `npm test` runs everything. Each part also has its own script: `npm run test:a` (`server/test/**/*.test.js`), `test:b` (`client/test/**/b-*.test.js`), `test:c` (`client/test/**/c-*.test.js`), and `test:shared` for the contract. All pass with zero tests, so no part waits on another. Node 22+.
 - **Keep logic pure.** Anything that can be a pure function (math, mapping, reducers, projection) must live in a file with no DOM, no `AudioContext`, no sockets, so Node can test it.
 - A part is **"ready to integrate"** only when its automated tests pass, its manual checklist is ticked and signed by someone other than its author, and the performance budget is met.
 

@@ -1,0 +1,67 @@
+{
+  "t": "state",
+  "you": {
+    "x": 200,
+    "y": 400,
+    "h": 0,
+    "speed": 30,
+    "hp": 1,
+    "cdPing": 0,
+    "cdTorp": 4.2
+  },
+  "round": {
+    "n": 1,
+    "scores": [
+      0,
+      0
+    ],
+    "phase": "play",
+    "timeLeft": 120,
+    "shrink": 0,
+    "bounds": {
+      "x0": 0,
+      "y0": 0,
+      "x1": 1200,
+      "y1": 800
+    }
+  },
+  "visible": [
+    {
+      "id": "r1",
+      "kind": "rock",
+      "x": 250,
+      "y": 410,
+      "h": 0
+    },
+    {
+      "id": "f1",
+      "kind": "fish",
+      "x": 262,
+      "y": 382,
+      "h": 2.4
+    },
+    {
+      "id": "f2",
+      "kind": "fish",
+      "x": 268,
+      "y": 386,
+      "h": 2.5
+    }
+  ],
+  "echoes": [
+    {
+      "x": 600,
+      "y": 380,
+      "strength": 0.4,
+      "pitch": 1.29
+    }
+  ],
+  "heard": [
+    {
+      "kind": "ping",
+      "bearing": 3.14,
+      "strength": 0.3,
+      "pitch": 0.9
+    }
+  ]
+}

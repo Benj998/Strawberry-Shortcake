@@ -1,0 +1,24 @@
+{
+  "name": "sonar",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Two submarines hunt each other in the dark. Everything you hear is old.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "mock": "node tools/mock-server.js --script fixtures/script.duel.json",
+    "test": "node --test 'shared/test/**/*.test.js' 'server/test/**/*.test.js' 'client/test/**/*.test.js'",
+    "test:shared": "node --test 'shared/test/**/*.test.js'",
+    "test:a": "node --test 'server/test/**/*.test.js'",
+    "test:a:wire": "node tools/headless-client.js --wire-test",
+    "test:b": "node --test 'client/test/**/b-*.test.js'",
+    "test:c": "node --test 'client/test/**/c-*.test.js'",
+    "fixtures": "node tools/gen-fixtures.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
