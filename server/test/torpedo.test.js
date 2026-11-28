@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { wrapAngle } from "../../shared/math.js";
+import { withOverrides } from "../../shared/config.js";
 import { cfg, placed, run, heardOf, approx, DT } from "./helpers.js";
 
 const far = { x: 1100, y: 100, h: 0 };
@@ -91,7 +92,7 @@ test("26. fire before TORP_COOLDOWN is ignored", () => {
   assert.equal(sim.fire(0), true);
 });
 
-test("27. the enemy hears the launch after d/C, then torpedo noise every ~100 ms", () => {
+test("27. launch heard after d/C; engine noise heard where the torpedo is now, pitch sliding as it passes", () => {
   const sim = placed({ subs: [{ x: 300, y: 400, h: 0 }, { x: 700, y: 400, h: Math.PI }] });
   const t0 = sim.time;
   sim.fire(0);
@@ -102,23 +103,41 @@ test("27. the enemy hears the launch after d/C, then torpedo noise every ~100 ms
   approx(wrapAngle(launch[0].bearing - Math.PI), 0, 1e-6, "launch bearing");
   assert.equal(heardOf(rec[0], "launch").length, 0);
 
+  // No travel delay: the first noise arrives one interval after firing, then on cadence.
   const noise = heardOf(rec[1], "torpedo");
   assert.ok(noise.length >= 20, `got ${noise.length} torpedo sounds`);
+  approx(noise[0].time - t0, cfg.TORP_NOISE_INTERVAL, DT + 1e-9, "first noise");
   const gaps = noise.slice(1).map((n, k) => n.time - noise[k].time);
-  const mean = gaps.reduce((a, b) => a + b, 0) / gaps.length;
-  // Emitted every TORP_NOISE_INTERVAL; a source closing head-on at TORP_SPEED
-  // compresses the arrival gaps by (1 - v/C), so ~70 ms here (~100 ms when not closing).
-  approx(mean, cfg.TORP_NOISE_INTERVAL * (1 - cfg.TORP_SPEED / cfg.C), DT / 2, "cadence");
-  // Head-on at 120: pitch C / (C - 120) = 1.43, and it gets louder as it closes.
-  for (const n of noise) approx(n.pitch, cfg.C / (cfg.C - cfg.TORP_SPEED), 1e-6);
-  assert.ok(noise.at(-1).strength > noise[0].strength);
+  approx(gaps.reduce((a, b) => a + b, 0) / gaps.length, cfg.TORP_NOISE_INTERVAL, DT / 2, "cadence");
+  for (const n of noise) approx(n.pitch, cfg.C / (cfg.C - cfg.TORP_SPEED), 1e-6, "head-on pitch");
+  assert.ok(noise.at(-1).strength > noise[0].strength, "louder as it closes");
 
-  // A straight-line torpedo that will pass by is heard above 1 while closing,
-  // then drops toward 1 as it draws level (straight lines cannot rise in pitch
-  // unless the listener moves; see the report in server/README.md).
-  const across = placed({ subs: [{ x: 300, y: 100, h: Math.PI / 2 }, { x: 900, y: 700, h: 0 }] });
-  across.fire(0);
-  const n2 = heardOf(run(across, 6)[1], "torpedo");
-  assert.ok(n2.length > 10);
-  assert.ok(n2[0].pitch > 1.2 && n2.at(-1).pitch < n2[0].pitch);
+  // A pass-by: the bearing sweeps across the listener and the pitch goes from
+  // above 1 to below 1, with no lag (each bearing points at the torpedo's position then).
+  const pass = placed({ subs: [{ x: 300, y: 300, h: 0 }, { x: 600, y: 340, h: 0 }] });
+  pass.fire(0);
+  const heard = [];
+  run(pass, 5, (sm, a, b) => {
+    const t = sm.debug.torpedoes[0];
+    for (const m of b) for (const h of m.heard) if (h.kind === "torpedo") heard.push({ h, at: t && { x: t.x, y: t.y } });
+  });
+  assert.ok(heard.length > 40);
+  assert.ok(heard[0].h.pitch > 1.2, `approaching sharp, got ${heard[0].h.pitch}`);
+  assert.ok(heard.at(-1).h.pitch < 0.85, `receding flat, got ${heard.at(-1).h.pitch}`);
+  for (const { h, at } of heard) {
+    if (!at) continue;
+    approx(wrapAngle(h.bearing - Math.atan2(at.y - 340, at.x - 600)), 0, 1e-6, "points at the torpedo now");
+  }
+});
+
+test("27b. torpedo speed tracks the speed of sound: min(TORP_SPEED, TORP_SPEED_RATIO * C)", () => {
+  for (const C of [400, 100, 60]) {
+    const config = withOverrides({ C }, cfg);
+    const sim = placed({ subs: [{ x: 300, y: 400, h: 0 }, far] }, { config });
+    sim.fire(0);
+    const [t] = sim.debug.torpedoes;
+    const expected = Math.min(config.TORP_SPEED, config.TORP_SPEED_RATIO * C);
+    approx(Math.hypot(t.vx, t.vy), expected, 1e-9, `C = ${C}`);
+    assert.ok(expected < C, "slower than sound");
+  }
 });

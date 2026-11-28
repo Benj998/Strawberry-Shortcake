@@ -51,6 +51,7 @@ export function makeReflector(cfg, o) {
     vy,
     h: o.h ?? (vx || vy ? Math.atan2(vy, vx) : 0),
     R: o.R ?? cfg.REFLECT[kind] ?? 0.5,
+    fixedR: o.R !== undefined, // an explicit R wins; otherwise the sim reads cfg.REFLECT live
     radius: o.radius ?? 3,
     absorbsTorpedo: !!o.absorbsTorpedo,
     visibleAs: o.visibleAs !== undefined ? o.visibleAs : VISIBLE_KINDS.includes(kind) ? kind : null,
