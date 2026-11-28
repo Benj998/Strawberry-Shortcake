@@ -19,7 +19,7 @@ npm run test:a:wire   # A.4: real websockets, in-process server on a free port
 node tools/headless-client.js --print-truth --url ws://localhost:3000 --room duel   # A.6 eyeball check
 ```
 
-Last measured: tick p99 ≈ 1.8 ms with 2 subs, 40 fish, 2 torpedoes and a fresh ping every tick (budget 5 ms). Wire test: 30.0 Hz and an echo after 0.96 s.
+Last measured: tick p99 ≈ 1.8 ms with 2 subs, 40 fish, 2 torpedoes and a fresh ping every tick (budget 5 ms). Wire test: 9 checks, 30.0 Hz and an echo after 0.96–0.99 s.
 
 ## Files
 
@@ -51,7 +51,8 @@ All of these stay within the contract. They are only additive fields or choices 
 
 - **Round timer.** `ROUND_TIME = 150` s of play (server-local constant). The shrink starts at 60 s and reaches 400 × 300 at about 140 s. If nobody is hit by 150 s, the round is a draw (`result.winner = null`, nobody scores). `round.timeLeft` is 150 during `wait`/`countdown`, counts down in `play`, and freezes in `over`. `round.shrink` is how far the edge has moved in on each side, in units.
 - **Match end.** No rematch message exists in the protocol, so after a best-of-3 is won the `over` reveal runs for `OVER_TIME`, then a new match starts automatically (scores reset to 0-0).
-- **Disconnect.** If a player is gone for `DISCONNECT_FORFEIT` s during `countdown`/`play`, they forfeit the match. Reconnecting to the same room before that takes the free seat back.
+- **Disconnect.** If a player is gone for `DISCONNECT_FORFEIT` s during `countdown`/`play`, they forfeit the match. Reconnecting to the same room before that takes the free seat back. The server pings every socket every 3 s and drops any that miss a pong, so a hotspot drop-out without a clean close still counts as a disconnect.
+- **Page refresh.** A `role=player` connection that finds both seats taken (the old tab hasn't closed yet) watches as a spectator and takes the seat as soon as it frees up.
 - **Side swap.** Players swap spawn sides every round. Each round uses map seed `seed + n − 1`.
 - **`result`** carries two extra fields, `scores` (after the round) and `matchOver`. `truth.torpedoes[].path` is sampled every 0.25 s, and `truth.pings[].at` is in seconds since the round's play started.
 - **`visible`** entries for rocks and wrecks carry an extra `r` (radius). Visibility uses distance to the object's **surface**, and a big object counts as in the lamp cone if any part of it is inside. Small objects (subs, fish, torpedoes) behave exactly as in the spec. Torpedoes in the light (yours included) are visible.
@@ -69,6 +70,7 @@ All of these stay within the contract. They are only additive fields or choices 
 
 - [x] `--print-truth`: subs spawn about 1000 apart, map mirrored (seed 7: 12 rocks + 1 centre wreck, 28 fish)
 - [x] `POST /api/config` changes apply live (checked with `VIEW_LAMP_RANGE`)
-- [x] Killing a client mid-round does not crash the room (wire test step 5)
+- [x] Killing a client mid-round does not crash the room (wire test step 6)
+- [x] A refreshed tab gets its seat back (wire test step 5)
 - [ ] Signed off by someone other than the author
 - [ ] Re-check with `/spectate.html` once B has it
