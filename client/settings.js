@@ -1,7 +1,7 @@
 // Settings panel (gear button or Esc). Changes go to the server for the whole room
 // (POST /api/config) and come back to every client as state.config / full.config.
 
-import { SETTINGS, readSetting, toOverride, formatSetting, torpedoSpeedAt } from "./lib/settings-model.js";
+import { SETTINGS, readSetting, toOverride, formatSetting, speedHints } from "./lib/settings-model.js";
 
 export function createSettings({ room, getConfig, root = document.body, onOpenChange = () => {} }) {
   const btn = document.createElement("button");
@@ -40,7 +40,7 @@ export function createSettings({ room, getConfig, root = document.body, onOpenCh
     const input = row.querySelector("input");
     Object.assign(input, { min: def.min, max: def.max, step: def.step });
     const out = row.querySelector("output");
-    if (def.hint) {
+    if (def.hint !== undefined) {
       const hint = document.createElement("small");
       hint.className = "hint";
       row.appendChild(hint);
@@ -105,13 +105,14 @@ export function createSettings({ room, getConfig, root = document.body, onOpenCh
     /** Call when the room config changes: sliders follow it (unless being dragged). */
     refresh(cfg) {
       const now = performance.now();
+      const hints = speedHints(cfg);
       for (const { def, input, out, hint, editingUntil } of rows.values()) {
         const v = readSetting(cfg, def.key);
         if (now > editingUntil) {
           input.value = v;
           out.textContent = formatSetting(def, v);
         }
-        if (hint && def.key === "C") hint.textContent = `${def.hint} Torpedo: ${Math.round(torpedoSpeedAt(cfg, Number(input.value)))} u/s.`;
+        if (hint) hint.textContent = hints[def.key] ?? def.hint;
       }
     },
   };

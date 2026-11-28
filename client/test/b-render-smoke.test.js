@@ -176,7 +176,12 @@ test("settings: every slider reads from CONFIG and becomes a valid override", ()
   assert.deepEqual(Object.keys(r), ["REFLECT"]);
   assert.equal(r.REFLECT.sub, CONFIG.REFLECT.sub, "other kinds kept");
   assert.throws(() => toOverride(CONFIG, "C", "abc"));
-  assert.ok(torpedoSpeedAt(CONFIG, 60) < 60, "torpedo stays slower than sound");
+  assert.ok(torpedoSpeedAt(CONFIG, 60) < 60, "by default the torpedo stays slower than sound");
+  // A raw torpedo speed unlinks it from the speed of sound: supersonic is allowed.
+  const raw = withOverrides(toOverride(CONFIG, "TORP_SPEED", 300), CONFIG);
+  assert.equal(raw.TORP_SPEED_RATIO, null);
+  assert.equal(readSetting(raw, "TORP_SPEED"), 300);
+  assert.ok(torpedoSpeedAt(raw, raw.C) > raw.C, "supersonic");
   assert.equal(torpedoSpeedAt(CONFIG, 400), CONFIG.TORP_SPEED);
   // The gear and Esc are not game controls.
   assert.equal(validateClientMsg({ t: "settings" }).length > 0, true);

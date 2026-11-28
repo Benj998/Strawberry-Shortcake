@@ -64,7 +64,10 @@ export function createClient({ audio = silentAudio(), send = () => {}, cfg = CON
       audio = mod;
     },
     onMessage(msg, now = 0) {
+      const wasAlive = state.you ? state.you.hp > 0 : null;
       state = dispatch(msg, audio, state, now);
+      // You were just sunk: the boom plays once, on the alive -> dead transition.
+      if (msg?.t === "state" && wasAlive && state.you && state.you.hp <= 0) callAudio(audio, "playDeath", []);
     },
     onKeyDown(code, now = 0, repeat = false) {
       keys.add(code);

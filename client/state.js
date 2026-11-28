@@ -88,6 +88,30 @@ export function applyMessage(state, msg, now = 0) {
   return { state, audioCalls: [] };
 }
 
+/** How long the YOU WIN / YOU LOSE card shows before the replay. */
+export const OUTCOME_HOLD_S = 2;
+
+/**
+ * The end-of-round card for this player, for the first OUTCOME_HOLD_S seconds of
+ * the "over" phase once the result is in. Returns {kind: "win"|"lose"|"draw", title,
+ * detail} or null.
+ */
+export function outcomeFor(state, now = 0, holdS = OUTCOME_HOLD_S) {
+  const r = state.result;
+  if (state.round?.phase !== "over" || !r) return null;
+  if (now - state.phaseSince >= holdS) return null;
+  const mine = state.myIndex;
+  const w = r.winner;
+  const kind = w === null || w === undefined ? "draw" : mine === null || mine === undefined ? null : w === mine ? "win" : "lose";
+  if (!kind) return null;
+  const title = { win: "YOU WIN", lose: "YOU LOSE", draw: "DRAW" }[kind];
+  const scores = r.scores ?? state.round.scores;
+  const score = mine === null || mine === undefined ? `${scores[0]} – ${scores[1]}` : `${scores[mine]} – ${scores[1 - mine]}`;
+  let detail = `Round ${state.round.n} · ${score}`;
+  if (r.matchOver && kind !== "draw") detail = `${kind === "win" ? "Match won" : "Match lost"} · ${score}`;
+  return { kind, title, detail };
+}
+
 /**
  * What overlay the phase calls for.
  * Returns {kind: "connecting"|"wait"|"countdown"|"over"|"sunk"|null, text, reveal}.

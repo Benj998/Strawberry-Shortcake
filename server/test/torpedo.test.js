@@ -155,3 +155,13 @@ test("27c. torpedo noise is much louder close by than far away", () => {
   assert.ok(near.strength / far.strength > 5, `near/far = ${(near.strength / far.strength).toFixed(1)}`);
   for (let k = 1; k < noise.length; k++) assert.ok(noise[k].strength > noise[k - 1].strength, "rises steadily as it closes");
 });
+
+test("27d. a raw torpedo speed (TORP_SPEED_RATIO null) can be supersonic, and its noise stays finite", () => {
+  const config = withOverrides({ C: 100, TORP_SPEED: 250, TORP_SPEED_RATIO: null }, cfg);
+  const sim = placed({ subs: [{ x: 100, y: 400, h: 0 }, { x: 900, y: 400, h: Math.PI }] }, { config });
+  sim.fire(0);
+  approx(Math.hypot(sim.debug.torpedoes[0].vx, sim.debug.torpedoes[0].vy), 250, 1e-9);
+  const noise = heardOf(run(sim, 3)[1], "torpedo");
+  assert.ok(noise.length > 10);
+  for (const n of noise) assert.ok(Number.isFinite(n.pitch) && n.pitch <= config.DOPPLER_CLAMP[1] + 1e-9);
+});

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { CONFIG } from "../../shared/config.js";
 import { createAudioSpy } from "../../shared/audio-api.js";
-import { applyMessage, initialState, overlayFor } from "../state.js";
+import { applyMessage, initialState, overlayFor, outcomeFor, OUTCOME_HOLD_S } from "../state.js";
 import { dispatch, createClient } from "../lib/client.js";
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`../../fixtures/${name}`, import.meta.url), "utf8"));
@@ -153,4 +153,48 @@ test("own ping sound plays locally only when the ping is ready", () => {
   client.onKeyDown("Space", 0.1);
   assert.equal(spy.callsTo("playOwnPing").length, 1, "no own-ping sound while cooling down");
   assert.equal(CONFIG.PING_COOLDOWN > 0, true);
+});
+
+test("a low boom plays once when you are sunk, not on every dead frame or on joining dead", () => {
+  const calls = [];
+  const audio = new Proxy({}, { get: (_, fn) => (...args) => calls.push(fn) });
+  const c = createClient({ audio });
+  const base = fixture("state.empty.json");
+  const at = (hp) => ({ ...base, you: { ...base.you, hp } });
+  c.onMessage(at(1));
+  c.onMessage(at(1));
+  assert.equal(calls.filter((f) => f === "playDeath").length, 0);
+  c.onMessage(at(0));
+  c.onMessage(at(0));
+  c.onMessage(at(0));
+  assert.equal(calls.filter((f) => f === "playDeath").length, 1, "once");
+  // A fresh client that first sees you already dead stays quiet.
+  const calls2 = [];
+  const c2 = createClient({ audio: new Proxy({}, { get: (_, fn) => () => calls2.push(fn) }) });
+  c2.onMessage(at(0));
+  assert.equal(calls2.filter((f) => f === "playDeath").length, 0);
+});
+
+test("YOU WIN / YOU LOSE shows for the first 2 s of the round's end, then gives way to the replay", () => {
+  const play = fixture("state.play.json");
+  const over = { ...play, round: { ...play.round, phase: "over" } };
+  const subs = [{ x: play.you.x, y: play.you.y, h: 0 }, { x: 900, y: 400, h: 0 }];
+  const result = (winner, extra = {}) => ({ t: "result", winner, truth: { subs, torpedoes: [], pings: [] }, scores: [1, 0], ...extra });
+  const at = (winner, extra) => {
+    let s = applyMessage(initialState(), play, 0).state;
+    s = applyMessage(s, over, 10).state; // over starts at t = 10
+    return applyMessage(s, result(winner, extra), 10.05).state;
+  };
+  const win = at(0);
+  assert.equal(win.myIndex, 0);
+  assert.deepEqual(outcomeFor(win, 10.5), { kind: "win", title: "YOU WIN", detail: "Round 1 · 1 – 0" });
+  assert.equal(outcomeFor(win, 10 + OUTCOME_HOLD_S), null, "gone after 2 s");
+  const lose = at(1, { scores: [0, 1] });
+  assert.equal(outcomeFor(lose, 11).title, "YOU LOSE");
+  assert.equal(outcomeFor(lose, 11).detail, "Round 1 · 0 – 1", "score from my side");
+  assert.equal(outcomeFor(at(null), 11).kind, "draw");
+  assert.equal(outcomeFor(at(0, { matchOver: true, scores: [2, 1] }), 11).detail, "Match won · 2 – 1");
+  // Not during play, and not before the result arrives.
+  assert.equal(outcomeFor(applyMessage(initialState(), play, 0).state, 1), null);
+  assert.equal(outcomeFor(applyMessage(applyMessage(initialState(), play, 0).state, over, 10).state, 10.5), null);
 });

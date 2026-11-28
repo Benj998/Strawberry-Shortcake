@@ -152,3 +152,19 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .spec-head .legend { color: var(--muted); font-size: 0.85em; flex-basis: 100%; }
 .spec-head .legend i { font-style: normal; white-space: nowrap; margin-right: 1.2em; }
 .spec-help { position: fixed; z-index: 5; left: var(--gap); bottom: var(--gap); color: var(--muted); font-size: 0.8em; pointer-events: none; }
+
+/* --- YOU WIN / YOU LOSE (first 2 s of the round's end) ------------------------------- */
+#outcome {
+  position: fixed; inset: 0; z-index: 15; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 0.6em; text-align: center; pointer-events: none; padding: var(--gap);
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.55), rgba(0, 0, 0, 0.92));
+  animation: outcome-in 0.35s ease-out;
+}
+.outcome-title { font-size: clamp(48px, 16vmin, 180px); font-weight: 800; letter-spacing: 0.08em; line-height: 1; animation: outcome-pop 0.5s cubic-bezier(0.2, 1.4, 0.4, 1); }
+.outcome-detail { font-size: clamp(16px, 3.4vmin, 30px); color: var(--muted); }
+#outcome.win .outcome-title { color: var(--ok); text-shadow: 0 0 24px rgba(143, 240, 184, 0.6), 0 0 60px rgba(143, 240, 184, 0.35); }
+#outcome.lose .outcome-title { color: var(--bad); text-shadow: 0 0 24px rgba(255, 122, 106, 0.6), 0 0 60px rgba(255, 122, 106, 0.35); }
+#outcome.lose { background: radial-gradient(ellipse at center, rgba(60, 0, 0, 0.55), rgba(0, 0, 0, 0.94)); }
+#outcome.draw .outcome-title { color: var(--text); }
+@keyframes outcome-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes outcome-pop { from { transform: scale(0.6); opacity: 0; } to { transform: scale(1); opacity: 1; } }

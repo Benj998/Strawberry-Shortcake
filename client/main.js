@@ -8,7 +8,7 @@ import { missingAudioExports } from "../shared/audio-api.js";
 import { createClient, silentAudio } from "./lib/client.js";
 import { GAME_KEYS } from "./lib/input.js";
 import { predictYou } from "./lib/view-math.js";
-import { overlayFor } from "./state.js";
+import { overlayFor, outcomeFor } from "./state.js";
 import { createNet } from "./net.js";
 import { createView } from "./view.js";
 import { createHud, hudModel } from "./hud.js";
@@ -33,6 +33,10 @@ const diveBtn = document.getElementById("dive");
 const intro = document.getElementById("intro");
 const muteBtn = document.getElementById("mute");
 const statusEl = document.getElementById("status");
+const outcomeEl = document.getElementById("outcome");
+const outcomeTitle = outcomeEl.querySelector(".outcome-title");
+const outcomeDetail = outcomeEl.querySelector(".outcome-detail");
+let outcomeKey = "";
 
 const nowS = () => performance.now() / 1000;
 let net = null;
@@ -180,7 +184,19 @@ function frame() {
 
   const overlay = overlayFor(state, now, liveCfg);
   hud.update(hudModel(state, overlay, you, stats.nearestEdge ?? Infinity, now, liveCfg));
-  if (overlay.reveal && state.result) {
+  // End of round: YOU WIN / YOU LOSE for 2 s, then the replay.
+  const outcome = outcomeFor(state, now);
+  const key = outcome ? `${outcome.kind}:${outcome.detail}` : "";
+  if (key !== outcomeKey) {
+    outcomeKey = key;
+    outcomeEl.hidden = !outcome;
+    if (outcome) {
+      outcomeEl.className = outcome.kind;
+      outcomeTitle.textContent = outcome.title;
+      outcomeDetail.textContent = outcome.detail;
+    }
+  }
+  if (!outcome && overlay.reveal && state.result) {
     reveal.show(state.result, { myIndex: state.myIndex, title: overlay.text });
     reveal.frame(now);
   } else if (reveal.visible) reveal.hide();

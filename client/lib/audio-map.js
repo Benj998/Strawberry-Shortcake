@@ -23,7 +23,14 @@ export const VOICE = Object.freeze({
   enemyPing: { level: 1.0, squareMix: 0.35, attackS: 0.002 },
   // loudnessExponent 1: the torpedo's loudness follows its distance directly (no
   // compression), so you can hear how close it is.
-  torpedo: { level: 0.8, noiseMix: 0.3, loudnessExponent: 1 },
+  // A whoosh, not a whine: band-passed noise whose centre follows Doppler (sharp
+  // coming in, dull going away) over a low noise rush, with a slow flutter.
+  torpedo: {
+    level: 1.3, loudnessExponent: 1,
+    whooshRatio: 3, whooshQ: 1.1, // band centre = freqHz * whooshRatio (~900 Hz at pitch 1)
+    rushRatio: 1.4, rushMix: 0.55, // low-passed body at freqHz * rushRatio
+    flutterHz: 4.5, flutterDepth: 0.15, // filter wobble, as a fraction of the centre
+  },
   launch: { level: 1.0, cutoffHz: 900, sweepFromHz: 120, sweepToHz: 40, durS: 0.6, reverbWet: 0.25 },
   collision: { level: 0.9, cutoffHz: 400, sweepFromHz: 90, sweepToHz: 35, durS: 0.3, reverbWet: 0.25 },
 });
@@ -116,12 +123,17 @@ export function enemyPingParams({ bearing, strength, pitch }, cfg = CONFIG) {
   };
 }
 
-/** Torpedo whine: frequency follows Doppler, gain follows strength. */
+/** Torpedo whoosh: filter centres follow Doppler, gain follows strength (i.e. distance). */
 export function torpedoParams({ bearing, strength, pitch }, cfg = CONFIG) {
   return {
     gain: VOICE.torpedo.level * clamp(strength, 0, 1) ** VOICE.torpedo.loudnessExponent,
     freqHz: cfg.TORP_WHINE_BASE * clampPitch(pitch, cfg),
-    noiseMix: VOICE.torpedo.noiseMix,
+    whooshHz: cfg.TORP_WHINE_BASE * clampPitch(pitch, cfg) * VOICE.torpedo.whooshRatio,
+    whooshQ: VOICE.torpedo.whooshQ,
+    rushHz: cfg.TORP_WHINE_BASE * clampPitch(pitch, cfg) * VOICE.torpedo.rushRatio,
+    rushMix: VOICE.torpedo.rushMix,
+    flutterHz: VOICE.torpedo.flutterHz,
+    flutterDepth: VOICE.torpedo.flutterDepth,
     pos: sourcePos(bearing, cfg.PAN_DISTANCE),
   };
 }

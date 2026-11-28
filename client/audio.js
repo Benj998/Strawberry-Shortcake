@@ -30,6 +30,7 @@ let cfg = CONFIG; // replaced by setConfig() when the room's settings change
 const MASTER_LEVEL = 0.6; // headroom before the compressor
 const REVERB_RETURN = 0.8;
 const OWN_PING_LEVEL = 0.35;
+const DEATH_LEVEL = 0.9;
 const SILENT = 0.0001; // exponential ramps cannot reach 0
 const HEADING_SMOOTHING_S = 0.02; // time constant for listener turns (no zipper noise)
 const TORPEDO_SMOOTHING_S = 0.03; // short: the torpedo is heard where it is now, so let it pan smoothly past
@@ -91,6 +92,45 @@ export function setMuted(value) {
 export function setHeading(h) {
   if (!ctx) return;
   placeListener(h, false);
+}
+
+/**
+ * Optional (not in the contract): you were sunk. A long, low, centred boom: a
+ * falling sub-bass sine, a low-passed noise rumble that darkens as it dies away,
+ * and a short thump at the front, with some reverb for size.
+ */
+export function playDeath() {
+  if (!ctx) return;
+  const t = ctx.currentTime;
+  const out = gainNode(DEATH_LEVEL);
+  out.connect(bus.dry);
+  const wet = gainNode(0.35);
+  out.connect(wet).connect(bus.wet);
+
+  const boom = oscillator("sine", 90);
+  sweep(boom.frequency, 90, 28, t, 2.0);
+  const boomEnv = gainNode(0);
+  envelope(boomEnv.gain, 1, 0.01, 2.4, t);
+  boom.connect(boomEnv).connect(out);
+
+  const noise = ctx.createBufferSource();
+  noise.buffer = noiseBuffer;
+  noise.loop = true;
+  const rumble = ctx.createBiquadFilter();
+  rumble.type = "lowpass";
+  rumble.Q.value = 0.7;
+  sweep(rumble.frequency, 700, 60, t, 2.2);
+  const rumbleEnv = gainNode(0);
+  envelope(rumbleEnv.gain, 0.9, 0.005, 2.6, t);
+  noise.connect(rumble).connect(rumbleEnv).connect(out);
+
+  const thump = oscillator("sine", 160);
+  sweep(thump.frequency, 160, 45, t, 0.15);
+  const thumpEnv = gainNode(0);
+  envelope(thumpEnv.gain, 0.9, 0.002, 0.25, t);
+  thump.connect(thumpEnv).connect(out);
+
+  playFor([boom, noise, thump], t, 2.7, [boomEnv, rumble, rumbleEnv, thumpEnv, out, wet]);
 }
 
 /** Your own ping going out: a short low thump plus a tone, centred (not panned). */
@@ -164,8 +204,9 @@ export function updateTorpedo(heard) {
   const t = ctx.currentTime;
   if (!torpedo) torpedo = startTorpedoVoice(p);
 
-  glide(torpedo.saw.frequency, p.freqHz, t, TORPEDO_SMOOTHING_S);
-  glide(torpedo.noiseFilter.frequency, p.freqHz * 2, t, TORPEDO_SMOOTHING_S);
+  glide(torpedo.whoosh.frequency, p.whooshHz, t, TORPEDO_SMOOTHING_S);
+  glide(torpedo.rush.frequency, p.rushHz, t, TORPEDO_SMOOTHING_S);
+  glide(torpedo.flutterGain.gain, p.whooshHz * p.flutterDepth, t, TORPEDO_SMOOTHING_S);
   movePanner(torpedo.panner, p.pos, t, TORPEDO_SMOOTHING_S);
 
   const level = torpedo.level.gain;
@@ -269,35 +310,47 @@ function startEchoVoice(id, echo) {
 
 function startTorpedoVoice(p) {
   const t = ctx.currentTime;
-  const saw = oscillator("sawtooth", p.freqHz);
-  const noise = ctx.createBufferSource();
-  noise.buffer = noiseBuffer;
-  noise.loop = true;
+  // Two noise sources (offset in the buffer) so the band and the rush don't move in lockstep.
+  const noiseA = ctx.createBufferSource();
+  noiseA.buffer = noiseBuffer;
+  noiseA.loop = true;
+  const noiseB = ctx.createBufferSource();
+  noiseB.buffer = noiseBuffer;
+  noiseB.loop = true;
 
-  const noiseFilter = ctx.createBiquadFilter();
-  noiseFilter.type = "bandpass";
-  noiseFilter.frequency.value = p.freqHz * 2;
-  noiseFilter.Q.value = 4;
-  const noiseLevel = gainNode(p.noiseMix);
+  // The breathy band, swept by Doppler, wobbled by a slow LFO.
+  const whoosh = ctx.createBiquadFilter();
+  whoosh.type = "bandpass";
+  whoosh.frequency.value = p.whooshHz;
+  whoosh.Q.value = p.whooshQ;
+  const flutter = oscillator("sine", p.flutterHz);
+  const flutterGain = gainNode(p.whooshHz * p.flutterDepth);
+  flutter.connect(flutterGain).connect(whoosh.frequency);
+
+  // The low rush underneath.
+  const rush = ctx.createBiquadFilter();
+  rush.type = "lowpass";
+  rush.frequency.value = p.rushHz;
+  rush.Q.value = 0.5;
+  const rushLevel = gainNode(p.rushMix);
 
   const level = gainNode(0);
-  saw.connect(level);
-  noise.connect(noiseFilter).connect(noiseLevel).connect(level);
+  noiseA.connect(whoosh).connect(level);
+  noiseB.connect(rush).connect(rushLevel).connect(level);
 
   const panner = makePanner(p.pos);
   level.connect(panner).connect(bus.dry);
 
-  saw.start(t);
-  noise.start(t);
-  return { saw, noise, noiseFilter, noiseLevel, level, panner, cleanupTimer: null };
+  noiseA.start(t);
+  noiseB.start(t, 0.37);
+  flutter.start(t);
+  return { sources: [noiseA, noiseB, flutter], whoosh, rush, flutterGain, nodes: [whoosh, rush, rushLevel, flutterGain, level, panner], level, panner, cleanupTimer: null };
 }
 
 function stopTorpedoVoice() {
   if (!torpedo) return;
-  const { saw, noise, noiseFilter, noiseLevel, level, panner } = torpedo;
-  saw.stop();
-  noise.stop();
-  for (const node of [saw, noise, noiseFilter, noiseLevel, level, panner]) node.disconnect();
+  for (const s of torpedo.sources) s.stop();
+  for (const node of [...torpedo.sources, ...torpedo.nodes]) node.disconnect();
   torpedo = null;
 }
 
