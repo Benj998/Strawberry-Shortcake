@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SONAR server debug</title>
+<style>
+  :root { --bg:#05080c; --panel:#0c1218; --line:#1d2a36; --text:#c9d6e2; --dim:#6b7d8f;
+          --p0:#4fd1ff; --p1:#ffa94d; --rock:#5d6b78; --wreck:#8a6d4f; --fish:#7be3a5; --warn:#ff6b6b; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:13px/1.45 ui-monospace, Menlo, Consolas, monospace; }
+  header { display:flex; gap:12px; align-items:center; flex-wrap:wrap; padding:8px 12px; border-bottom:1px solid var(--line); background:var(--panel); }
+  header b { color:#fff; }
+  header a { color:var(--p0); }
+  .tag { padding:1px 6px; border:1px solid var(--line); border-radius:3px; }
+  main { display:flex; gap:12px; padding:12px; flex-wrap:wrap; }
+  canvas { background:#000; border:1px solid var(--line); max-width:100%; height:auto; }
+  aside { flex:1 1 260px; min-width:240px; }
+  aside pre { margin:0 0 10px; white-space:pre-wrap; }
+  .log div { color:var(--dim); } .log div.new { color:var(--text); }
+  .keys { color:var(--dim); }
+  .landing { padding:24px; max-width:640px; }
+  .landing a { display:inline-block; margin:6px 10px 6px 0; padding:8px 12px; border:1px solid var(--line); color:var(--p0); text-decoration:none; }
+</style>
+</head>
+<body>
+<header>
+  <b>SONAR · server debug</b>
+  <span class="tag" id="mode">-</span>
+  <span class="tag" id="conn">connecting…</span>
+  <span id="links"></span>
+</header>
+<div id="root"></div>
+<script type="module">
+import { CONFIG } from "/shared/config.js";
+import { KEY_BINDINGS, msgInput, msgPing, msgFire } from "/shared/protocol.js";
+
+const q = new URLSearchParams(location.search);
+const room = q.get("room") || "duel";
+const as = q.get("as");
+const root = document.getElementById("root");
+const link = (a, label) => `<a href="/debug?room=${encodeURIComponent(room)}&as=${a}" target="_blank">${label}</a>`;
+document.getElementById("links").innerHTML = `${link("player", "+ player tab")} ${link("spectator", "+ spectator tab")}`;
+
+if (as !== "player" && as !== "spectator") {
+  document.getElementById("mode").textContent = "pick a view";
+  document.getElementById("conn").textContent = `room ${room}`;
+  root.innerHTML = `<div class="landing">
+    <p>Open <b>two player tabs</b> (the round starts when both seats are filled) and a <b>spectator tab</b> to watch the truth.</p>
+    ${link("player", "Player tab")} ${link("spectator", "Spectator tab")}
+    <p class="keys">Player keys: A/D or ←/→ turn · W/S or ↑/↓ thrust (speed holds) · Space ping · F fire.<br>
+    Only the focused tab gets keys; the other sub keeps its last input.</p></div>`;
+} else start();
+
+function start() {
+  document.getElementById("mode").textContent = as === "player" ? "player view (debug: draws echoes)" : "spectator (truth)";
+  const W = CONFIG.ARENA_W, H = CONFIG.ARENA_H;
+  root.innerHTML = `<main><canvas id="c" width="${W}" height="${H}"></canvas>
+    <aside><pre id="info"></pre><div class="keys" id="keys"></div><pre class="log" id="log"></pre></aside></main>`;
+  const cv = document.getElementById("c");
+  const g = cv.getContext("2d");
+  const info = document.getElementById("info");
+  const logEl = document.getElementById("log");
+  const conn = document.getElementById("conn");
+  if (as === "player") document.getElementById("keys").textContent =
+    "A/D ←/→ turn · W/S ↑/↓ thrust · Space ping · F fire. Dots = echoes (the real client never draws these). Lines = heard bearings.";
+
+  const logLines = [];
+  const log = (s) => { logLines.unshift({ s, at: performance.now() }); logLines.length = Math.min(logLines.length, 18); };
+
+  let last = null;
+  const echoes = [];  // player mode: {x,y,strength,pitch,at}
+  const heard = [];   // player mode: {kind,bearing,strength,pitch,at}
+  let seat = null;
+
+  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/?room=${encodeURIComponent(room)}&role=${as}`);
+  ws.onopen = () => (conn.textContent = `connected · room ${room}`);
+  ws.onclose = () => (conn.textContent = "disconnected (reload to retry)");
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    const now = performance.now();
+    if (m.t === "full" && as === "player") { conn.textContent = `seats full · watching until one frees · room ${room}`; return; }
+    if (m.t === "state") {
+      conn.textContent = `connected as player · room ${room}`;
+      for (const e of m.echoes) echoes.push({ ...e, at: now });
+      for (const h of m.heard) { heard.push({ ...h, at: now }); log(`heard ${h.kind} bearing ${(h.bearing * 180 / Math.PI).toFixed(0)}° str ${h.strength.toFixed(2)} pitch ${h.pitch.toFixed(2)}`); }
+      if (m.echoes.length) log(`${m.echoes.length} echo${m.echoes.length > 1 ? "es" : ""} (max str ${Math.max(...m.echoes.map((e) => e.strength)).toFixed(2)})`);
+    }
+    if (m.t === "result") log(`ROUND OVER · winner ${m.winner === null ? "draw" : "player " + m.winner} · scores ${m.scores?.join("-")}`);
+    if (m.t === "state" || m.t === "full") last = m;
+  };
+
+  // --- input (player mode) ---
+  const held = new Set();
+  const axis = () => {
+    const on = (k) => KEY_BINDINGS[k].some((c) => held.has(c));
+    return { turn: (on("turnRight") ? 1 : 0) - (on("turnLeft") ? 1 : 0), thrust: (on("thrustForward") ? 1 : 0) - (on("thrustBackward") ? 1 : 0) };
+  };
+  let sent = "";
+  const sendInput = (force) => {
+    if (as !== "player" || ws.readyState !== 1) return;
+    const a = axis(); const k = `${a.turn},${a.thrust}`;
+    if (force || k !== sent) { ws.send(JSON.stringify(msgInput(a.turn, a.thrust))); sent = k; }
+  };
+  if (as === "player") {
+    addEventListener("keydown", (e) => {
+      if (e.repeat) return;
+      if (KEY_BINDINGS.ping.includes(e.code)) { ws.send(JSON.stringify(msgPing())); log("you pinged"); e.preventDefault(); return; }
+      if (KEY_BINDINGS.fire.includes(e.code)) { ws.send(JSON.stringify(msgFire())); log("you fired"); return; }
+      held.add(e.code); sendInput(); if (e.code.startsWith("Arrow")) e.preventDefault();
+    });
+    addEventListener("keyup", (e) => { held.delete(e.code); sendInput(); });
+    addEventListener("blur", () => { held.clear(); sendInput(); });
+    setInterval(() => sendInput(true), 1000 / CONFIG.INPUT_HEARTBEAT_HZ);
+  }
+
+  // --- drawing ---
+  const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const col = { p0: css("--p0"), p1: css("--p1"), rock: css("--rock"), wreck: css("--wreck"), fish: css("--fish"), line: css("--line"), dim: css("--dim"), warn: css("--warn") };
+  const subColor = (i) => (i === 0 ? col.p0 : col.p1);
+
+  function tri(x, y, h, color, size = 12, dead = false) {
+    g.save(); g.translate(x, y); g.rotate(h);
+    g.beginPath(); g.moveTo(size, 0); g.lineTo(-size * 0.7, size * 0.6); g.lineTo(-size * 0.7, -size * 0.6); g.closePath();
+    g.fillStyle = dead ? "transparent" : color; g.strokeStyle = color; g.lineWidth = 2; g.fill(); g.stroke();
+    g.restore();
+    if (dead) { g.strokeStyle = col.warn; g.beginPath(); g.moveTo(x - 10, y - 10); g.lineTo(x + 10, y + 10); g.moveTo(x + 10, y - 10); g.lineTo(x - 10, y + 10); g.stroke(); }
+  }
+  function bounds(b) {
+    g.strokeStyle = col.line; g.lineWidth = 1; g.strokeRect(0.5, 0.5, W - 1, H - 1);
+    if (b) { g.strokeStyle = b.x0 > 0 ? col.warn : "#2f4456"; g.lineWidth = 2; g.strokeRect(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0); }
+  }
+  function rock(r) {
+    g.beginPath(); g.arc(r.x, r.y, r.r, 0, Math.PI * 2);
+    g.fillStyle = r.kind === "wreck" ? col.wreck : col.rock; g.globalAlpha = 0.55; g.fill(); g.globalAlpha = 1;
+  }
+  const fmt = (v, d = 1) => (typeof v === "number" ? v.toFixed(d) : "-");
+
+  function drawSpectator(m) {
+    bounds(m.round.bounds);
+    for (const r of m.rocks) rock(r);
+    for (const f of m.fish) { g.fillStyle = f.kind === "fish" ? col.fish : col.warn; g.fillRect(f.x - 2, f.y - 2, 4, 4); }
+    const now = m.time ?? 0;
+    for (const r of m.rings) {
+      const rad = (now - r.t0) * CONFIG.C;
+      g.strokeStyle = subColor(r.owner); g.globalAlpha = Math.max(0, 1 - rad / 800) * 0.7; g.lineWidth = 1.5;
+      g.beginPath(); g.arc(r.x, r.y, rad, 0, Math.PI * 2); g.stroke(); g.globalAlpha = 1;
+    }
+    for (const e of m.echoesHeard) {
+      g.strokeStyle = subColor(e.player); g.globalAlpha = Math.max(0.15, 1 - e.age / 5);
+      g.beginPath(); g.arc(e.x, e.y, 7, 0, Math.PI * 2); g.stroke(); g.globalAlpha = 1;
+    }
+    for (const t of m.torpedoes) {
+      g.strokeStyle = subColor(t.owner); g.lineWidth = 3; g.beginPath();
+      g.moveTo(t.x, t.y); g.lineTo(t.x - Math.cos(t.h) * 14, t.y - Math.sin(t.h) * 14); g.stroke();
+    }
+    m.subs.forEach((s, i) => {
+      g.strokeStyle = subColor(i); g.globalAlpha = 0.15; g.beginPath(); g.moveTo(s.x, s.y);
+      g.arc(s.x, s.y, CONFIG.VIEW_LAMP_RANGE, s.h - CONFIG.VIEW_FOV / 2, s.h + CONFIG.VIEW_FOV / 2); g.closePath(); g.stroke(); g.globalAlpha = 1;
+      tri(s.x, s.y, s.h, subColor(i), 12, s.hp === 0);
+      g.fillStyle = subColor(i); g.fillText(`P${i}`, s.x + 14, s.y - 10);
+    });
+    info.textContent =
+      `phase   ${m.round.phase}   round ${m.round.n}   score ${m.round.scores.join(" - ")}\n` +
+      `time left ${fmt(m.round.timeLeft)} s   shrink ${fmt(m.round.shrink)}\n` +
+      m.subs.map((s, i) => `P${i}  (${fmt(s.x, 0)}, ${fmt(s.y, 0)})  h ${fmt(s.h * 180 / Math.PI, 0)}°  speed ${fmt(s.speed)}  hp ${s.hp ?? "-"}`).join("\n") +
+      `\nrocks ${m.rocks.length}  fish ${m.fish.length}  torpedoes ${m.torpedoes.length}  rings ${m.rings.length}\n\n` +
+      `rings = pings spreading at C · circles = where each player's enemy echo came from`;
+  }
+
+  function drawPlayer(m, now) {
+    const you = m.you;
+    bounds(m.round.bounds);
+    // light
+    g.fillStyle = "rgba(255,255,220,0.05)";
+    g.beginPath(); g.arc(you.x, you.y, CONFIG.VIEW_AMBIENT, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.moveTo(you.x, you.y); g.arc(you.x, you.y, CONFIG.VIEW_LAMP_RANGE, you.h - CONFIG.VIEW_FOV / 2, you.h + CONFIG.VIEW_FOV / 2); g.closePath(); g.fill();
+    // heard: bearing lines
+    for (let k = heard.length - 1; k >= 0; k--) {
+      const h = heard[k]; const age = (now - h.at) / 1000;
+      if (age > 3) { heard.splice(k, 1); continue; }
+      g.strokeStyle = h.kind === "ping" ? "#fff" : h.kind === "torpedo" ? col.warn : h.kind === "launch" ? "#ff0" : col.dim;
+      g.globalAlpha = (1 - age / 3) * 0.8; g.lineWidth = 1 + h.strength * 3;
+      g.beginPath(); g.moveTo(you.x, you.y); g.lineTo(you.x + Math.cos(h.bearing) * 2000, you.y + Math.sin(h.bearing) * 2000); g.stroke(); g.globalAlpha = 1;
+    }
+    // echoes: fading dots, colour by pitch (blue = receding, white = 1, red = closing)
+    for (let k = echoes.length - 1; k >= 0; k--) {
+      const e = echoes[k]; const age = (now - e.at) / 1000;
+      if (age > 4) { echoes.splice(k, 1); continue; }
+      const p = e.pitch;
+      g.fillStyle = p > 1.01 ? `rgb(255,${Math.round(255 - (p - 1) * 400)},${Math.round(255 - (p - 1) * 400)})` : p < 0.99 ? `rgb(${Math.round(255 - (1 - p) * 500)},${Math.round(255 - (1 - p) * 300)},255)` : "#fff";
+      g.globalAlpha = (1 - age / 4) * Math.min(1, 0.3 + e.strength * 2);
+      const r = p === 1 ? 2 : 5;
+      g.beginPath(); g.arc(e.x, e.y, r, 0, Math.PI * 2); g.fill(); g.globalAlpha = 1;
+    }
+    // visible
+    for (const v of m.visible) {
+      if (v.kind === "rock" || v.kind === "wreck") rock({ ...v, r: v.r ?? 20 });
+      else if (v.kind === "fish") { g.fillStyle = col.fish; g.fillRect(v.x - 2, v.y - 2, 4, 4); }
+      else if (v.kind === "sub") tri(v.x, v.y, v.h, col.p1, 12);
+      else if (v.kind === "torpedo") { g.strokeStyle = col.warn; g.lineWidth = 3; g.beginPath(); g.moveTo(v.x, v.y); g.lineTo(v.x - Math.cos(v.h) * 14, v.y - Math.sin(v.h) * 14); g.stroke(); }
+    }
+    tri(you.x, you.y, you.h, col.p0, 12, you.hp === 0);
+    // crosshair line: where a torpedo would go
+    g.setLineDash([4, 6]); g.strokeStyle = col.p0; g.globalAlpha = 0.35; g.beginPath();
+    g.moveTo(you.x, you.y); g.lineTo(you.x + Math.cos(you.h) * CONFIG.TORP_RANGE, you.y + Math.sin(you.h) * CONFIG.TORP_RANGE); g.stroke();
+    g.setLineDash([]); g.globalAlpha = 1;
+    const bar = (v, max) => "█".repeat(Math.round((1 - v / max) * 10)).padEnd(10, "·");
+    info.textContent =
+      `phase   ${m.round.phase}   round ${m.round.n}   score ${m.round.scores.join(" - ")}\n` +
+      `time left ${fmt(m.round.timeLeft)} s   shrink ${fmt(m.round.shrink)}\n` +
+      `you (${fmt(you.x, 0)}, ${fmt(you.y, 0)})  h ${fmt(you.h * 180 / Math.PI, 0)}°  speed ${fmt(you.speed)}  hp ${you.hp}\n` +
+      `ping ${bar(you.cdPing, CONFIG.PING_COOLDOWN)} ${you.cdPing > 0 ? fmt(you.cdPing) + "s" : "ready"}\n` +
+      `torp ${bar(you.cdTorp, CONFIG.TORP_COOLDOWN)} ${you.cdTorp > 0 ? fmt(you.cdTorp) + "s" : "ready"}\n` +
+      `visible ${m.visible.length}\n` +
+      (m.round.phase === "wait" ? "\nwaiting for a second player tab…" : m.round.phase === "countdown" ? "\ncountdown…" : "");
+  }
+
+  function frame() {
+    const now = performance.now();
+    g.clearRect(0, 0, W, H);
+    g.font = "12px ui-monospace, monospace";
+    if (last?.t === "full") drawSpectator(last);
+    else if (last?.t === "state") drawPlayer(last, now);
+    logEl.innerHTML = logLines.map((l) => `<div class="${now - l.at < 1500 ? "new" : ""}">${l.s}</div>`).join("");
+    requestAnimationFrame(frame);
+  }
+  frame();
+}
+</script>
+</body>
+</html>
