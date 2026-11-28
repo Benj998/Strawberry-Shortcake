@@ -6,7 +6,10 @@
 //   The first two players in a room take seats 0 and 1 (a freed seat is reused
 //   on reconnect). Anyone else, or role=spectator, gets the `full` stream.
 //
-//   POST /api/config?room=ID   body: JSON config overrides (debug sliders), applied live.
+//   POST /api/config?room=ID   body: JSON config overrides (settings panel), applied live
+//                              and echoed to every client as `state.config` / `full.config`.
+//   GET  /api/config?room=ID   the room's current overrides
+//   POST /api/config/reset?room=ID   back to shared/config.js defaults
 //   GET  /api/rooms            room list (debugging)
 //   GET  /debug?room=ID&as=player|spectator   Part A's debug viewer (server/debug.html)
 
@@ -78,7 +81,14 @@ export function startServer({ port = CONFIG.PORT, host = "0.0.0.0", seed = null,
         if (room.spectators.size > 0) {
           const full = JSON.stringify(room.sim.snapshot());
           for (const ws of room.spectators) send(ws, full);
+          // Spectators get each round's result (with its replay) once.
+          const res = room.sim.lastResult;
+          if (res && res !== room.sentResult) {
+            const s = JSON.stringify(res);
+            for (const ws of room.spectators) send(ws, s);
+          }
         }
+        room.sentResult = room.sim.lastResult;
       }
       if (ticked) checkIdle(room);
     }, stepMs / 2);
@@ -101,6 +111,16 @@ export function startServer({ port = CONFIG.PORT, host = "0.0.0.0", seed = null,
   const server = http.createServer(async (req, res) => {
     try {
       const url = new URL(req.url, "http://x");
+      if (url.pathname === "/api/config/reset" && req.method === "POST") {
+        const room = rooms.get(url.searchParams.get("room") || "default");
+        if (!room) return reply(res, 404, { error: "no such room" });
+        room.sim.resetConfig();
+        return reply(res, 200, { ok: true });
+      }
+      if (url.pathname === "/api/config" && req.method === "GET") {
+        const room = rooms.get(url.searchParams.get("room") || "default");
+        return reply(res, 200, { overrides: room ? room.sim.overrides : {} });
+      }
       if (url.pathname === "/api/config" && req.method === "POST") {
         const room = rooms.get(url.searchParams.get("room") || "default");
         if (!room) return reply(res, 404, { error: "no such room" });

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AUDIO_FUNCTIONS } from "../../shared/audio-api.js";
 import { rng } from "../../shared/math.js";
-import { CONFIG } from "../../shared/config.js";
+import { PLAN_CONFIG as CONFIG } from "../../shared/config.js"; // spec numbers, not current tuning
 import {
   BLIND_TESTS, TRIALS_PER_TEST, findTest, makeTrials, scoreTest, describeScore,
   angularErrorDeg, median, distanceForStrength, torpedoPassBy,

@@ -60,6 +60,16 @@ All of these stay within the contract. They are only additive fields or choices 
 - **`full`** (spectator) also gives `subs[].speed/hp`, and `fish[]` entries carry `id` and `kind`. Every reflector that isn't a sub is listed under `fish`.
 - **Unarmed torpedo.** A torpedo that reaches the enemy within `TORP_ARM_DIST` of its launcher detonates harmlessly and is gone. Torpedoes also die on the arena edge.
 
+## Playtest changes
+
+- **Drag:** with thrust released the sub slows by `SUB_DRAG` u/s² to a stop.
+- **Arena edge:** driving into it stops the sub, the same way a rock does, so it no longer grinds and stutters. The shrink still pushes subs inward.
+- **Torpedoes:** speed is `min(TORP_SPEED, TORP_SPEED_RATIO × C)`, so a torpedo stays slower than sound. Its engine noise is heard where it is now (no delay), with the pitch sliding as it passes.
+- **Fish** bounce off the full arena, not the shrinking edge, so they don't pile up.
+- **Live settings:** `POST /api/config?room=ID` with a JSON body, `GET` to read, `POST /api/config/reset` to undo. Reflectivity is read live, so changes apply mid-round. The overrides reach clients as `state.config` / `full.config`.
+- **Replay:** `result.replay` holds the round at `REPLAY_FPS`. `OVER_TIME` is 15 s so the review can play it back fast.
+- **Tests** run on `PLAN_CONFIG` (the spec's numbers). Use `withOverrides(..., cfg)` from `server/test/helpers.js` for anything else.
+
 ## Decisions where the spec was ambiguous
 
 1. **Echo Doppler** uses the target's velocity along the line of sight **at ping time**. With the target's position at hit time instead, a crossing target at 200 units gives 0.97, which fails test 14 (±0.02). Closing and receding targets give the same values either way.

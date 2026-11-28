@@ -157,7 +157,7 @@ test("14. perpendicular motion gives ~1.00; stationary is exactly 1", () => {
 });
 
 test("15. pitch is clamped to DOPPLER_CLAMP for extreme speeds", () => {
-  const config = withOverrides({ DOPPLER_CLAMP: [0.6, 1.6] });
+  const config = withOverrides({ DOPPLER_CLAMP: [0.6, 1.6] }, cfg);
   for (const [vx, expected] of [
     [-300, 1.6],
     [300, 0.6],

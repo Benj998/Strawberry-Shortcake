@@ -1,104 +1,128 @@
-// End-of-round reveal (PLAN 6.7). Only in phase "over": a top-down picture of
-// result.truth (both subs, torpedo paths, where each ping was sent from). The
-// only time a player sees anything other than the boundary and themselves on a map.
+// End-of-round review (PLAN 6.7): a fast-forward replay of the spectator view from
+// result.replay, sped up to fit about REPLAY_TARGET_S seconds. Play/pause, scrub and
+// skip. This is the only time a player sees anything but their own window.
 
 import { CONFIG } from "../shared/config.js";
-import { fit } from "./lib/transform.js";
+import { createReplayClock, replayFrameAt, replaySpeed } from "./lib/scene-model.js";
 
-const FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-const ARENA = { x0: 0, y0: 0, x1: CONFIG.ARENA_W, y1: CONFIG.ARENA_H };
-const MINE = "rgba(150, 255, 190, 0.95)";
-const THEIRS = "rgba(255, 130, 110, 0.95)";
-
-function subMarker(ctx, x, y, h, r, color) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(h);
-  ctx.beginPath();
-  ctx.moveTo(r * 1.5, 0);
-  ctx.lineTo(-r, r * 0.8);
-  ctx.lineTo(-r * 0.5, 0);
-  ctx.lineTo(-r, -r * 0.8);
-  ctx.closePath();
-  ctx.fillStyle = color;
-  ctx.fill();
-  ctx.restore();
+/** A one-frame "replay" from result.truth, for results without a recording. */
+export function replayFromTruth(result) {
+  const t = result?.truth;
+  if (!t) return null;
+  return {
+    fps: 1,
+    duration: 0,
+    rocks: [],
+    frames: [{ t: 0, s: (t.subs ?? []).map((s) => [s.x, s.y, s.h, 1]), tp: [], b: null }],
+    rings: (t.pings ?? []).map((p) => ({ x: p.x, y: p.y, t0: -0.4, owner: p.owner })),
+    reflections: [],
+  };
 }
 
-/** Draws the reveal panel over the whole canvas. */
-export function drawReveal(ctx, { result, myIndex, overlayText, W, H }) {
-  ctx.save();
-  ctx.fillStyle = "rgba(0, 6, 10, 0.82)";
-  ctx.fillRect(0, 0, W, H);
+/**
+ * createReveal(root, {cfg}) -> {show(result, {myIndex, title}), hide(), frame(now), visible}
+ * The 3D overview is created on first show (one WebGL context, reused every round).
+ */
+export function createReveal(root, { cfg = CONFIG } = {}) {
+  root.classList.add("reveal");
+  root.hidden = true;
+  root.innerHTML = `
+    <header><h2 class="title"></h2><p class="sub">What really happened <span class="speed"></span></p></header>
+    <div class="stage"><canvas></canvas><div class="labels"></div></div>
+    <footer>
+      <button class="play" aria-label="Pause">❚❚</button>
+      <input class="scrub" type="range" min="0" max="1" step="0.01" value="0" aria-label="Replay position">
+      <span class="clock">0:00</span>
+      <button class="skip">Skip ▶▶</button>
+    </footer>`;
+  const titleEl = root.querySelector(".title");
+  const speedEl = root.querySelector(".speed");
+  const scrub = root.querySelector(".scrub");
+  const clockEl = root.querySelector(".clock");
+  const playBtn = root.querySelector(".play");
+  const canvas = root.querySelector("canvas");
+  const labels = root.querySelector(".labels");
 
-  const pw = W * 0.78;
-  const ph = H * 0.72;
-  const px = (W - pw) / 2;
-  const py = H * 0.17;
-  const f = fit({ w: pw, h: ph }, ARENA, 10);
-  const tx = (p) => px + p.x * f.s + f.ox;
-  const ty = (p) => py + p.y * f.s + f.oy;
+  let overview = null;
+  let overviewLoading = null;
+  let current = null; // {result, replay, clock, myIndex, paused, pausedAt}
 
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillStyle = "rgba(210, 240, 250, 0.95)";
-  ctx.font = `bold 30px ${FONT}`;
-  ctx.fillText(overlayText || "Round over", W / 2, H * 0.08);
-  ctx.font = `13px ${FONT}`;
-  ctx.fillStyle = "rgba(170, 210, 220, 0.8)";
-  ctx.fillText("What really happened", W / 2, H * 0.13);
-
-  ctx.strokeStyle = "rgba(140, 220, 240, 0.5)";
-  ctx.lineWidth = 1;
-  ctx.strokeRect(tx({ x: 0 }), ty({ y: 0 }), CONFIG.ARENA_W * f.s, CONFIG.ARENA_H * f.s);
-
-  const truth = result?.truth;
-  if (!truth) {
-    ctx.fillStyle = "rgba(170, 210, 220, 0.8)";
-    ctx.fillText("Waiting for the truth…", W / 2, H / 2);
-    ctx.restore();
-    return;
-  }
-  const colorOf = (owner) => (myIndex === null || myIndex === undefined ? (owner === 0 ? MINE : THEIRS) : owner === myIndex ? MINE : THEIRS);
-
-  // Pings: where each was sent from, with the time.
-  ctx.font = `11px ${FONT}`;
-  for (const p of truth.pings ?? []) {
-    if (typeof p.x !== "number" || typeof p.y !== "number") continue;
-    ctx.strokeStyle = colorOf(p.owner);
-    ctx.globalAlpha = 0.7;
-    ctx.beginPath();
-    ctx.arc(tx(p), ty(p), 9, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(tx(p), ty(p), 16, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.globalAlpha = 1;
-    if (typeof p.at === "number") {
-      ctx.fillStyle = colorOf(p.owner);
-      ctx.fillText(`${p.at.toFixed(1)}s`, tx(p), ty(p) - 24);
-    }
+  async function ensureOverview() {
+    if (overview) return overview;
+    overviewLoading ??= import("./scene/overview.js").then(({ createOverview }) => {
+      overview = createOverview(canvas, { interactive: true, labels, cfg });
+      resize();
+      return overview;
+    });
+    return overviewLoading;
   }
 
-  // Torpedo paths.
-  ctx.setLineDash([6, 5]);
-  ctx.lineWidth = 2;
-  for (const t of truth.torpedoes ?? []) {
-    const path = t.path ?? [];
-    if (path.length < 2) continue;
-    ctx.strokeStyle = colorOf(t.owner);
-    ctx.beginPath();
-    ctx.moveTo(tx(path[0]), ty(path[0]));
-    for (const q of path.slice(1)) ctx.lineTo(tx(q), ty(q));
-    ctx.stroke();
+  function resize() {
+    if (!overview) return;
+    const r = canvas.parentElement.getBoundingClientRect();
+    overview.resize(Math.max(1, r.width), Math.max(1, r.height));
   }
-  ctx.setLineDash([]);
+  addEventListener("resize", resize);
 
-  // Subs.
-  (truth.subs ?? []).forEach((s, i) => {
-    subMarker(ctx, tx(s), ty(s), s.h, 9, colorOf(i));
-    ctx.fillStyle = colorOf(i);
-    ctx.fillText(myIndex === null || myIndex === undefined ? `P${i + 1}` : i === myIndex ? "YOU" : "THEM", tx(s), ty(s) + 20);
+  const now = () => performance.now() / 1000;
+
+  scrub.addEventListener("input", () => {
+    if (!current) return;
+    current.clock.seek(Number(scrub.value) * current.replay.duration, now());
   });
-  ctx.restore();
+  playBtn.addEventListener("click", () => {
+    if (!current) return;
+    if (current.paused) {
+      current.clock.seek(current.pausedAt, now());
+      current.paused = false;
+    } else {
+      current.pausedAt = current.clock.at(now()).t;
+      current.paused = true;
+    }
+    playBtn.textContent = current.paused ? "▶" : "❚❚";
+    playBtn.setAttribute("aria-label", current.paused ? "Play" : "Pause");
+  });
+  root.querySelector(".skip").addEventListener("click", () => current?.clock.skip());
+  // Keys on the replay controls must not steer the sub.
+  root.addEventListener("keydown", (e) => e.stopPropagation());
+
+  const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+  return {
+    get visible() {
+      return !root.hidden;
+    },
+    show(result, { myIndex = null, title = "Round over" } = {}) {
+      titleEl.textContent = title;
+      root.hidden = false;
+      if (current?.result === result) return;
+      const replay = result?.replay?.frames?.length ? result.replay : replayFromTruth(result);
+      if (!replay) return;
+      const duration = replay.duration ?? replay.frames.at(-1).t;
+      const speed = replaySpeed(duration, cfg.REPLAY_TARGET_S);
+      current = { result, replay, myIndex, clock: createReplayClock(duration, speed, now()), paused: false, pausedAt: 0 };
+      speedEl.textContent = duration > 0 ? `· ×${speed.toFixed(speed < 10 ? 1 : 0)}` : "";
+      playBtn.textContent = "❚❚";
+      ensureOverview().then(() => {
+        resize();
+        overview.frameArena();
+      });
+    },
+    hide() {
+      root.hidden = true;
+      current = null;
+    },
+    frame(t = now()) {
+      if (root.hidden || !current || !overview) return;
+      const { replay, clock, myIndex } = current;
+      const at = current.paused ? { t: current.pausedAt, done: false } : clock.at(t);
+      const frame = replayFrameAt(replay, at.t, replay.C ?? cfg.C);
+      if (replay.duration > 0) {
+        scrub.value = String(at.t / replay.duration);
+        clockEl.textContent = `${fmt(at.t)} / ${fmt(replay.duration)}`;
+      }
+      const label = (i) => (myIndex === null || myIndex === undefined ? `P${i + 1}` : i === myIndex ? "YOU" : "THEM");
+      overview.render(frame, t, cfg, { labelsFor: label });
+    },
+  };
 }

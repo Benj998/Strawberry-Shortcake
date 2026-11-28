@@ -45,7 +45,7 @@ Exactly four actions:
 | Action | Keys | Message |
 |---|---|---|
 | Turn left / right | A / D, ← / → | `input.turn = −1 / +1` |
-| Accelerate forwards / backwards (hold; speed holds when released) | W / S, ↑ / ↓ | `input.thrust = +1 / −1` |
+| Accelerate forwards / backwards (hold; when released the sub coasts to a stop at `SUB_DRAG`) | W / S, ↑ / ↓ | `input.thrust = +1 / −1` |
 | Ping (omnidirectional) | Space | `{t:"ping"}` |
 | Fire torpedo (straight ahead along current heading) | F | `{t:"fire"}` |
 
@@ -79,6 +79,12 @@ Rules:
 - `echoes` are for audio only. **The player client never draws them.**
 - `pitch` is a frequency ratio (1.0 = unchanged), already clamped to [0.6, 1.6].
 - The enemy's position is **never** sent to a player except through `echoes`, `visible` (inside the light), and (after a round) `result.truth`.
+- **Added after playtests (optional fields, nothing renamed):**
+  - `state.config` / `full.config`: the room's live config overrides (the settings panel posts them to `POST /api/config?room=ID`). Sent once a second and right after a change; clients merge them with `withOverrides`.
+  - `full.reflections: [{x, y, t0, owner, kind}]`: where and when a ping reached each reflector, for spectator reflection rings.
+  - `result.replay: {fps, duration, arena, rocks, frames:[{t, s:[[x,y,h,hp]], tp:[[x,y,h,owner]], b:[x0,y0,x1,y1], f?:[[x,y]]}], rings, reflections}`: the round's truth for the fast-forward review (times are seconds since play started). Spectators also receive `result`.
+  - `heard {kind:"torpedo"}` is now heard where the torpedo is **now** (no travel delay), every `TORP_NOISE_INTERVAL`, with pitch from its current radial speed. Pings, echoes, launches and collisions keep their delay.
+  - `shared/config.js` also exports `PLAN_CONFIG`, the spec's numbers, which the tests use so retuning `CONFIG` never breaks them.
 - Reserved for the deferred decoy feature (do not use yet, do not reuse the names): `{t:"decoy"}`, `you.decoys`, `kind:"decoy"`.
 - `shared/protocol.js` holds the enums, message builders and validators (`validateClientMsg`, `validateState`, `validateResult`, `validateFull`, `validateServerMsg`). A's tests run every outgoing message through them, and B's tests run every fixture through them.
 - **URL layout:** both A's server and B's mock serve `client/` at `/`, `shared/` at `/shared/` and `fixtures/` at `/fixtures/`, using `shared/node/static.js`. Client code imports shared modules with relative paths (`../shared/config.js`).

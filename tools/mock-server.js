@@ -277,7 +277,12 @@ export function createFreeWorld(cfg = CONFIG) {
       const s = w.subs[i];
       if (!w.controlled[i]) ai(i);
       if (w.phase === "play" && s.hp > 0) {
-        s.speed = clamp(s.speed + s.input.thrust * cfg.SUB_ACCEL * DT, -cfg.SUB_MAX_REVERSE, cfg.SUB_MAX_SPEED);
+        if (s.input.thrust !== 0 || !(cfg.SUB_DRAG > 0)) {
+          s.speed = clamp(s.speed + s.input.thrust * cfg.SUB_ACCEL * DT, -cfg.SUB_MAX_REVERSE, cfg.SUB_MAX_SPEED);
+        } else {
+          const dv = cfg.SUB_DRAG * DT; // released: coast to a stop, like the real server
+          s.speed = Math.abs(s.speed) <= dv ? 0 : s.speed - Math.sign(s.speed) * dv;
+        }
         s.h = wrapAngle(s.h + s.input.turn * cfg.SUB_TURN_RATE * DT);
       }
       const ox = s.x;

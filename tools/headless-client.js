@@ -14,7 +14,7 @@
 //       Joins as a player and logs a one-line summary of each second of state.
 
 import WebSocket from "ws";
-import { CONFIG } from "../shared/config.js";
+import { CONFIG, PLAN_CONFIG } from "../shared/config.js";
 import { msgPing, validateServerMsg } from "../shared/protocol.js";
 import { startServer } from "../server/index.js";
 
@@ -49,7 +49,8 @@ async function wireTest() {
     console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}`);
   };
 
-  const srv = await startServer({ port: 0, host: "127.0.0.1", seed: 1, log: () => {} });
+  // Spec numbers (an echo from 200 units in 1.0 s), not the team's current tuning.
+  const srv = await startServer({ port: 0, host: "127.0.0.1", seed: 1, config: PLAN_CONFIG, log: () => {} });
   const base = `ws://127.0.0.1:${srv.port}`;
   const room = "wire";
   try {
@@ -110,6 +111,17 @@ async function wireTest() {
     check("spectator receives full", spec.msgs.some((x) => x.m.t === "full"));
     const errs = [...p0.errors, ...p1.errors, ...spec.errors];
     check("every message passes the protocol validators", errs.length === 0, errs[0] ?? "");
+
+    // 4b. Settings: a POST to /api/config reaches both players as state.config.
+    const mark0 = p0.msgs.length;
+    const mark1 = p1.msgs.length;
+    const r = await fetch(`http://127.0.0.1:${srv.port}/api/config?room=${room}`, {
+      method: "POST",
+      body: JSON.stringify({ PING_COOLDOWN: 1.5 }),
+    });
+    await sleep(300);
+    const got = (c, mark) => c.msgs.slice(mark).some((x) => x.m.t === "state" && x.m.config?.PING_COOLDOWN === 1.5);
+    check("a settings change reaches both players", r.ok && got(p0, mark0) && got(p1, mark1));
 
     // 5. A page refresh: the new tab connects while the old seat is still held,
     //    then takes the seat when the old socket closes.

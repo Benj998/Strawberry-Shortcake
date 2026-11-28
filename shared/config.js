@@ -18,7 +18,8 @@ export const CONFIG = Object.freeze({
   // --- Submarine (PLAN 5.1) ---
   SUB_MAX_SPEED: 50, // forwards
   SUB_MAX_REVERSE: 20, // backwards, stored as speed -20
-  SUB_ACCEL: 40, // units/s^2 while thrust held; speed holds when thrust = 0
+  SUB_ACCEL: 40, // units/s^2 while thrust held
+  SUB_DRAG: 30, // units/s^2: with thrust = 0 the sub coasts to a stop
   SUB_TURN_RATE: 1.2, // rad/s
   SUB_RADIUS: 8, // collision radius
   SPAWN_MIN_DIST: 400,
@@ -35,13 +36,15 @@ export const CONFIG = Object.freeze({
   DOPPLER_CLAMP: Object.freeze([0.6, 1.6]),
 
   // --- Torpedo (PLAN 5.4), forward only ---
-  TORP_SPEED: 120,
+  TORP_SPEED: 120, // top speed; actual = min(TORP_SPEED, TORP_SPEED_RATIO * C)
+  TORP_SPEED_RATIO: 0.8, // keeps torpedoes slower than sound when C is turned down
   TORP_RANGE: 600,
   TORP_COOLDOWN: 12,
   TORP_ARM_DIST: 30,
   TORP_BLAST: 25,
-  TORP_NOISE_INTERVAL: 0.1, // heard {kind:"torpedo"} cadence
+  TORP_NOISE_INTERVAL: 0.05, // heard {kind:"torpedo"} cadence (heard where the torpedo is now)
   TORP_NOISE_HISTORY: 2, // seconds of position history kept per torpedo
+  TORP_NOISE_REF_DIST: 60, // torpedo noise halves (roughly) every time distance passes this again: loud close, faint far
 
   // --- World (PLAN 5.5) ---
   ROCK_COUNT: [8, 12],
@@ -55,7 +58,9 @@ export const CONFIG = Object.freeze({
 
   // --- Rounds and shrink (PLAN 2, 5.6) ---
   COUNTDOWN: 3,
-  OVER_TIME: 5, // seconds of reveal between rounds
+  OVER_TIME: 15, // seconds between rounds: the fast-forward replay plays here
+  REPLAY_FPS: 10, // replay frames recorded per second of play
+  REPLAY_TARGET_S: 12, // the replay is sped up to fit about this long
   ROUNDS_TO_WIN: 2, // best of 3
   DISCONNECT_FORFEIT: 10, // seconds before a disconnected player forfeits
   SHRINK_START: 60,
@@ -103,5 +108,17 @@ export function withOverrides(overrides = {}, base = CONFIG) {
   }
   return Object.freeze({ ...base, ...overrides });
 }
+
+// The values PLAN.md section 3 specifies. CONFIG above is the team's current tuning
+// and may drift from these; tests that check the spec's numbers use PLAN_CONFIG so
+// retuning the game never breaks them.
+export const PLAN_VALUES = Object.freeze({
+  C: 400,
+  SUB_DRAG: 0, // the spec's "speed holds when released"
+  TORP_NOISE_INTERVAL: 0.1,
+  HEARD_THRESHOLD: 0.02,
+  REFLECT: Object.freeze({ sub: 0.9, rock: 0.7, wreck: 0.7, fish: 0.4, wall: 0.7 }),
+});
+export const PLAN_CONFIG = withOverrides(PLAN_VALUES);
 
 export default CONFIG;

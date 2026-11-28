@@ -52,7 +52,7 @@ function inLight(me, o, radius = 0) {
 }
 
 test("19. over a minute of random play, the enemy's position never leaks", () => {
-  const sim = createSim({ seed: 42 });
+  const sim = createSim({ seed: 42, config: cfg });
   sim.setConnected(0, true);
   sim.setConnected(1, true);
   const R = rng(99);

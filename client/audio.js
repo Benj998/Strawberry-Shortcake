@@ -25,14 +25,14 @@ import {
   VOICE_TAIL_S,
 } from "./lib/audio-map.js";
 
-const cfg = CONFIG;
+let cfg = CONFIG; // replaced by setConfig() when the room's settings change
 
 const MASTER_LEVEL = 0.6; // headroom before the compressor
 const REVERB_RETURN = 0.8;
 const OWN_PING_LEVEL = 0.35;
 const SILENT = 0.0001; // exponential ramps cannot reach 0
 const HEADING_SMOOTHING_S = 0.02; // time constant for listener turns (no zipper noise)
-const TORPEDO_SMOOTHING_S = 0.05;
+const TORPEDO_SMOOTHING_S = 0.03; // short: the torpedo is heard where it is now, so let it pan smoothly past
 const STEAL_FADE_S = 0.015;
 
 // --- Engine state ----------------------------------------------------------------
@@ -70,6 +70,14 @@ export async function initAudio() {
   placeListener(0, true);
   bus.mute.gain.value = muted ? 0 : 1;
   await ctx.resume();
+}
+
+/**
+ * Optional (not in the contract): the room's live config from the settings panel,
+ * so echo length, torpedo fade and pitch clamps follow it.
+ */
+export function setConfig(next) {
+  if (next && typeof next === "object") cfg = next;
 }
 
 /** Silences (or restores) everything within a few milliseconds. */

@@ -101,6 +101,7 @@ export function applyClientMsg(sim, i, m) {
 
 export function createSim({ seed = 1, config = CONFIG, connected = [false, false] } = {}) {
   let cfg = config;
+  const baseCfg = config;
   const dt = 1 / cfg.TICK_HZ;
   let tickN = 0;
   let time = 0;
@@ -153,6 +154,10 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
   let torpLog = [];
   let rings = [];
   let echoesHeard = [];
+  let reflections = []; // {x, y, t0, owner, kind}: a ping hitting a reflector (spectator rings)
+  let replay = null; // this round's recording, see recordFrame
+  let overrides = {}; // live config changes, echoed to clients as `config`
+  let configDirty = false;
   const round = { n: 1, scores: [0, 0], phase: "wait", phaseStart: 0, playStart: 0, matchOver: false };
   let lastResult = null;
 
@@ -185,6 +190,8 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     torpLog = [];
     rings = [];
     echoesHeard = [];
+    reflections = [];
+    replay = { fps: cfg.REPLAY_FPS, frames: [], rings: [], reflections: [] };
     bounds = fullBounds(cfg);
   }
 
@@ -349,6 +356,9 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
 
   // ------------------------------------------------------------------ ping
 
+  /** Reflectivity, read live from cfg so the settings sliders apply mid-round. */
+  const reflectR = (e) => (e.fixedR ? e.R : cfg.REFLECT[e.kind] ?? e.R);
+
   function ping(i) {
     if (round.phase !== "play") return false;
     const me = subs[i];
@@ -371,7 +381,14 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
       let tBack = dist(P1, { x: E.x + Ve.x * t1, y: E.y + Ve.y * t1 }) / C;
       tBack = dist(P1, { x: E.x + Ve.x * (t1 + tBack), y: E.y + Ve.y * (t1 + tBack) }) / C;
       const dBack = tBack * C;
-      const strength = cfg.PING_POWER * e.R * Math.exp(-cfg.ALPHA * (dOut + dBack));
+      // Reflection event for the spectator view: where and when the ping hit it.
+      if (e.kind !== "fish" || reflectR(e) > 0) {
+        reflections.push({ x: P1.x, y: P1.y, t0: time + t1, owner: i, kind: e.kind });
+        if (e.kind !== "fish") {
+          replay?.reflections.push({ x: r1(P1.x), y: r1(P1.y), t0: r1(time + t1 - round.playStart), owner: i, kind: e.kind });
+        }
+      }
+      const strength = cfg.PING_POWER * reflectR(e) * Math.exp(-cfg.ALPHA * (dOut + dBack));
       if (strength < cfg.ECHO_THRESHOLD) continue;
       // Radial speed toward the emitter, along the line of sight at ping time
       // (so a target crossing at right angles gives pitch 1, PARTS A.3 test 14).
@@ -412,6 +429,7 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
 
     pingLog.push({ owner: i, at: time - round.playStart, x: E.x, y: E.y });
     rings.push({ x: E.x, y: E.y, t0: time, owner: i });
+    replay?.rings.push({ x: r1(E.x), y: r1(E.y), t0: r1(time - round.playStart), owner: i });
     return true;
   }
 
@@ -423,7 +441,8 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     if (me.hp <= 0 || me.cdTorp > EPS) return false;
     me.cdTorp = cfg.TORP_COOLDOWN;
     const nose = { x: me.x + Math.cos(me.h) * cfg.SUB_RADIUS, y: me.y + Math.sin(me.h) * cfg.SUB_RADIUS };
-    const v = fromAngle(me.h, cfg.TORP_SPEED);
+    const speed = torpedoSpeed();
+    const v = fromAngle(me.h, speed);
     const path = [{ x: nose.x, y: nose.y }];
     const t = {
       id: `t${++torpN}`,
@@ -433,6 +452,7 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
       h: me.h,
       vx: v.x,
       vy: v.y,
+      speed,
       traveled: 0,
       nextNoise: time + cfg.TORP_NOISE_INTERVAL,
       lastPathAt: time,
@@ -445,13 +465,41 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     return true;
   }
 
+  /** Torpedoes stay slower than sound when C is turned down. */
+  function torpedoSpeed() {
+    return Math.min(cfg.TORP_SPEED, (cfg.TORP_SPEED_RATIO ?? Infinity) * cfg.C);
+  }
+
+  /**
+   * Torpedo engine noise, heard where the torpedo is NOW (no travel delay), so it
+   * pans smoothly past the listener. Pitch follows the current radial speed, so it
+   * slides from sharp to flat as the torpedo goes by.
+   */
+  function torpedoNoise(t) {
+    const L = subs[1 - t.owner];
+    const d = dist(t, L);
+    // Spreading loss (ref / (ref + d)) on top of absorption, so a torpedo is clearly
+    // louder close by than far away; absorption alone barely changes over the arena.
+    const ref = cfg.TORP_NOISE_REF_DIST ?? Infinity;
+    const spread = Number.isFinite(ref) ? ref / (ref + d) : 1;
+    const strength = TORP_NOISE_POWER * spread * Math.exp(-cfg.ALPHA * d);
+    if (strength < cfg.HEARD_THRESHOLD || d === 0) return;
+    const vr = (t.vx * (L.x - t.x) + t.vy * (L.y - t.y)) / d; // toward the listener
+    pending[1 - t.owner].heard.push({
+      kind: "torpedo",
+      bearing: Math.atan2(t.y - L.y, t.x - L.x),
+      strength,
+      pitch: clampPitch(cfg.C / Math.max(1e-6, cfg.C - vr)),
+    });
+  }
+
   function updateTorpedoes(stepDt) {
     const kills = [];
     for (const t of torps) {
       const prev = { x: t.x, y: t.y };
       t.x += t.vx * stepDt;
       t.y += t.vy * stepDt;
-      t.traveled += cfg.TORP_SPEED * stepDt;
+      t.traveled += t.speed * stepDt;
       const enemy = subs[1 - t.owner];
       const owner = subs[t.owner];
       if (lineBlocked(prev, t, rocks)) t.alive = false;
@@ -474,7 +522,7 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
         t.lastPathAt = time;
       }
       if (t.alive && time >= t.nextNoise - EPS) {
-        scheduleHeard(1 - t.owner, "torpedo", t, TORP_NOISE_POWER, { x: t.vx, y: t.vy });
+        torpedoNoise(t);
         t.nextNoise += cfg.TORP_NOISE_INTERVAL;
       }
     }
@@ -490,7 +538,13 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
       s.vx = s.vy = 0;
       return;
     }
-    s.speed = clamp(s.speed + s.thrust * cfg.SUB_ACCEL * stepDt, -cfg.SUB_MAX_REVERSE, cfg.SUB_MAX_SPEED);
+    if (s.thrust !== 0) {
+      s.speed = clamp(s.speed + s.thrust * cfg.SUB_ACCEL * stepDt, -cfg.SUB_MAX_REVERSE, cfg.SUB_MAX_SPEED);
+    } else if (cfg.SUB_DRAG > 0) {
+      // Released: coast to a stop.
+      const dv = cfg.SUB_DRAG * stepDt;
+      s.speed = Math.abs(s.speed) <= dv ? 0 : s.speed - Math.sign(s.speed) * dv;
+    }
     s.h = wrapAngle(s.h + s.turn * cfg.SUB_TURN_RATE * stepDt);
     s.vx = Math.cos(s.h) * s.speed;
     s.vy = Math.sin(s.h) * s.speed;
@@ -514,13 +568,22 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
         scheduleHeard(1 - s.player, "collision", { x: s.x, y: s.y }, COLLISION_POWER);
       }
     }
-    clampToBounds(s);
+    // The arena edge stops the sub like a rock does (no slow push-back stutter).
+    if (clampToBounds(s)) {
+      s.speed = 0;
+      s.vx = s.vy = 0;
+    }
   }
 
+  /** Clamps inside the current bounds. Returns true if the sub was moving out through an edge. */
   function clampToBounds(s) {
     const r = s.radius;
-    s.x = clamp(s.x, bounds.x0 + r, bounds.x1 - r);
-    s.y = clamp(s.y, bounds.y0 + r, bounds.y1 - r);
+    const x = clamp(s.x, bounds.x0 + r, bounds.x1 - r);
+    const y = clamp(s.y, bounds.y0 + r, bounds.y1 - r);
+    const outward = (x !== s.x && Math.sign(s.vx) === Math.sign(s.x - x)) || (y !== s.y && Math.sign(s.vy) === Math.sign(s.y - y));
+    s.x = x;
+    s.y = y;
+    return outward;
   }
 
   function separateSubs() {
@@ -563,6 +626,13 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
       },
       scores: [...round.scores],
       matchOver: round.matchOver,
+      replay: replay && {
+        ...replay,
+        duration: r1(time - round.playStart),
+        C: cfg.C, // ring speed during this round
+        arena: { w: cfg.ARENA_W, h: cfg.ARENA_H },
+        rocks: rocks.map((r) => ({ id: r.id, kind: r.kind, x: r1(r.x), y: r1(r.y), r: r1(r.r) })),
+      },
     };
     push(0, lastResult);
     push(1, lastResult);
@@ -576,6 +646,29 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     lastResult.matchOver = true;
   }
 
+  const r1 = (v) => Math.round(v * 10) / 10;
+
+  /** Fast-forward replay for the review screen: compact truth at REPLAY_FPS. */
+  function recordFrame() {
+    const every = Math.max(1, Math.round(cfg.TICK_HZ / cfg.REPLAY_FPS));
+    if (tickN % every !== 0 || !replay) return;
+    const t = r1(time - round.playStart);
+    const frame = {
+      t,
+      s: subs.map((s) => [r1(s.x), r1(s.y), Math.round(s.h * 100) / 100, s.hp]),
+      tp: torps.map((x) => [r1(x.x), r1(x.y), Math.round(x.h * 100) / 100, x.owner]),
+      b: [r1(bounds.x0), r1(bounds.y0), r1(bounds.x1), r1(bounds.y1)],
+    };
+    // Fish at half rate; the viewer holds the last positions in between.
+    if (replay.frames.length % 2 === 0) {
+      frame.f = registry
+        .all()
+        .filter((e) => e.kind !== "sub" && e.alive)
+        .map((e) => [Math.round(e.x), Math.round(e.y)]);
+    }
+    replay.frames.push(frame);
+  }
+
   function simulate() {
     for (const s of subs) {
       s.cdPing = Math.max(0, s.cdPing - dt);
@@ -584,11 +677,14 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     updateShrink();
     for (const s of subs) moveSub(s, dt);
     separateSubs();
-    const ctx = { bounds, rocks, rand };
+    // Fish ignore the shrinking edge: they swim over it freely instead of piling up.
+    const arena = fullBounds(cfg);
+    const ctx = { bounds: arena, rocks, rand };
     const others = registry.all().filter((e) => e.kind !== "sub");
-    updateSchools(schools, others, dt, rand, bounds);
+    updateSchools(schools, others, dt, rand, arena);
     for (const e of others) e.update(dt, ctx);
     const kills = updateTorpedoes(dt);
+    recordFrame();
     if (kills.length > 0) {
       for (const k of kills) subs[k.victim].hp = 0;
       const dead = subs.filter((s) => s.hp <= 0).length;
@@ -644,8 +740,15 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     // Keep spectator histories bounded.
     rings = rings.filter((r) => time - r.t0 <= RING_KEEP);
     echoesHeard = echoesHeard.filter((e) => time - e.at <= ECHO_HEARD_KEEP);
-    push(0, buildState(0));
-    push(1, buildState(1));
+    reflections = reflections.filter((r) => time - r.t0 <= RING_KEEP);
+    // Room config goes out once a second, and right away after a change.
+    const sendConfig = configDirty || tickN % cfg.TICK_HZ === 0;
+    configDirty = false;
+    for (let i = 0; i < 2; i++) {
+      const st = buildState(i);
+      if (sendConfig) st.config = { ...overrides };
+      push(i, st);
+    }
   }
 
   // ----------------------------------------------------------- public API
@@ -663,6 +766,8 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
       rocks: rocks.map((r) => ({ ...r })),
       rings: rings.map((r) => ({ ...r })),
       echoesHeard: echoesHeard.map((e) => ({ player: e.player, x: e.x, y: e.y, age: time - e.at })),
+      reflections: reflections.map((r) => ({ ...r })),
+      config: { ...overrides },
       round: roundInfo(),
     };
   }
@@ -747,9 +852,20 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
       return registry.add(makeReflector(cfg, o));
     },
     /** Live config change (debug sliders). Unknown keys throw. */
-    setConfig(overrides) {
+    setConfig(o) {
       // TICK_HZ is fixed at creation; everything else applies on the next tick.
-      cfg = withOverrides(overrides, cfg);
+      cfg = withOverrides(o, cfg);
+      overrides = { ...overrides, ...o };
+      configDirty = true;
+    },
+    /** Back to the config the sim was created with. */
+    resetConfig() {
+      cfg = baseCfg;
+      overrides = {};
+      configDirty = true;
+    },
+    get overrides() {
+      return { ...overrides };
     },
     /** Read-only internals for tests and tools. */
     debug: {

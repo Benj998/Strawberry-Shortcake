@@ -1,7 +1,7 @@
 // PARTS B.5 tests 7-10: first-person projection.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CONFIG as cfg } from "../../shared/config.js";
+import { CONFIG, PLAN_CONFIG as cfg } from "../../shared/config.js";
 import { project, projectAll, predictYou } from "../lib/view-math.js";
 
 const DEG = Math.PI / 180;
@@ -72,4 +72,16 @@ test("predictYou extrapolates a short way along the heading and never far", () =
   assert.ok(rev.x < 0, "reversing moves backwards");
   const turning = predictYou({ x: 0, y: 0, h: 0, speed: 0 }, { turn: 1, thrust: 0 }, 0.1, cfg);
   assert.ok(Math.abs(turning.h - cfg.SUB_TURN_RATE * 0.1) < 1e-9);
+});
+
+test("predictYou coasts to a stop with SUB_DRAG and never predicts past the edge", () => {
+  const live = { ...CONFIG, SUB_DRAG: 30 };
+  const p = predictYou({ x: 0, y: 0, h: 0, speed: 30 }, { turn: 0, thrust: 0 }, 0.1, live);
+  assert.ok(Math.abs(p.speed - 27) < 1e-9);
+  const stop = predictYou({ x: 0, y: 0, h: 0, speed: 2 }, { turn: 0, thrust: 0 }, 0.1, live);
+  assert.equal(stop.speed, 0, "does not overshoot into reverse");
+  const bounds = { x0: 0, y0: 0, x1: 1200, y1: 800 };
+  const edge = predictYou({ x: 1190, y: 400, h: 0, speed: 50 }, { turn: 0, thrust: 1 }, 0.1, live, 0.1, bounds);
+  assert.equal(edge.x, 1200 - live.SUB_RADIUS);
+  assert.equal(edge.speed, 0);
 });

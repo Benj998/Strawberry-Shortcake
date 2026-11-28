@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import WebSocket from "ws";
-import { CONFIG } from "../../shared/config.js";
+import { PLAN_CONFIG as CONFIG } from "../../shared/config.js"; // spec numbers, not current tuning
 import { validateServerMsg } from "../../shared/protocol.js";
 import { createFreeWorld, createReplayer, startMockServer, parseArgs } from "../../tools/mock-server.js";
 
@@ -18,7 +18,7 @@ test("args: defaults to the duel script; --free, --speed, --loop, --port", () =>
 });
 
 test("free world: every message is valid; thrust and reverse move the sub; speed holds", () => {
-  const w = createFreeWorld();
+  const w = createFreeWorld(CONFIG);
   w.setControlled(0, true);
   playUntil(w, "play");
   w.input(0, { t: "input", turn: 0, thrust: 1 });
@@ -38,7 +38,7 @@ test("free world: every message is valid; thrust and reverse move the sub; speed
 });
 
 test("free world: a ping returns terrain echoes later (pitch 1) and the enemy hears it", () => {
-  const w = createFreeWorld();
+  const w = createFreeWorld(CONFIG);
   w.setControlled(0, true);
   w.setControlled(1, true);
   playUntil(w, "play");
@@ -67,7 +67,7 @@ test("free world: a ping returns terrain echoes later (pitch 1) and the enemy he
 });
 
 test("free world: the enemy is visible only when lit, and a torpedo fired at it ends the round", () => {
-  const w = createFreeWorld();
+  const w = createFreeWorld(CONFIG);
   w.setControlled(0, true);
   w.setControlled(1, true);
   playUntil(w, "play");

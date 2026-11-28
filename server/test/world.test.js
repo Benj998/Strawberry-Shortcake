@@ -29,7 +29,7 @@ test("28. map: deterministic, mirrored, spawns clear of rocks and >= 400 apart",
 });
 
 function connectedSim(seed = 3) {
-  const sim = createSim({ seed });
+  const sim = createSim({ seed, config: cfg });
   sim.setConnected(0, true);
   sim.setConnected(1, true);
   return sim;
@@ -52,7 +52,7 @@ function killRound(sim, killer = 0) {
 }
 
 test("29. round flow wait -> countdown -> play -> over -> next; best of 3; forfeit", () => {
-  const sim = createSim({ seed: 3 });
+  const sim = createSim({ seed: 3, config: cfg });
   sim.tick();
   assert.equal(sim.phase, "wait");
   run(sim, 2);
