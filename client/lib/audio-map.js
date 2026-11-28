@@ -151,28 +151,34 @@ export function createVoiceLimiter({ windowMs, maxPerWindow, maxTotal, voiceMs }
     return startedInWindow.every((v) => strength > v.strength);
   }
 
-  /** Returns the id of the voice to steal, null if a free slot exists, or undefined to drop. */
-  function claimSlot(strength) {
-    if (sounding.length < maxTotal) return null;
+  /**
+   * Finds a voice slot for an echo of this strength:
+   *   { ok: true, steal: null }  a slot is free
+   *   { ok: true, steal: id }    all busy, but it beats the weakest voice (id), which is stopped
+   *   { ok: false }              all busy with stronger voices, drop it
+   */
+  function findSlot(strength) {
+    if (sounding.length < maxTotal) return { ok: true, steal: null };
     const weakest = sounding.reduce((a, b) => (b.strength < a.strength ? b : a));
-    return strength > weakest.strength ? weakest.id : undefined;
+    return strength > weakest.strength ? { ok: true, steal: weakest.id } : { ok: false };
   }
 
   function offer(events, nowMs) {
     forgetOld(nowMs);
     const byStrength = events
       .map((event, index) => ({ event, index }))
+      .filter(({ event }) => event.strength > 0) // silent: never worth a voice
       .sort((a, b) => b.event.strength - a.event.strength);
 
     const chosen = [];
     const steal = [];
     for (const { event, index } of byStrength) {
       if (!windowAllows(event.strength)) continue;
-      const victim = claimSlot(event.strength);
-      if (victim === undefined) continue;
-      if (victim !== null) {
-        sounding = sounding.filter((v) => v.id !== victim);
-        steal.push(victim);
+      const slot = findSlot(event.strength);
+      if (!slot.ok) continue;
+      if (slot.steal !== null) {
+        sounding = sounding.filter((v) => v.id !== slot.steal);
+        steal.push(slot.steal);
       }
       const id = nextId++;
       startedInWindow.push({ at: nowMs, strength: event.strength });

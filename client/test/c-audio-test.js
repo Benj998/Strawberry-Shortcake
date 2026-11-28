@@ -18,7 +18,7 @@ const $ = (id) => document.getElementById(id);
 
 let heading = 0;
 const keysHeld = new Set();
-let blind = null; // the running blind test: { test, trials, index, results, stopCue, queue }
+let blind = null; // the running blind test, see startBlindTests
 
 function setHeading(h) {
   heading = wrapAngle(h);
@@ -153,7 +153,16 @@ $("blind-buttons").append(runAll);
 
 function startBlindTests(tests) {
   const [first, ...queue] = tests;
-  blind = { test: first, trials: makeTrials(first, random), index: 0, results: [], stopCue: () => {}, queue };
+  blind = {
+    test: first,
+    trials: makeTrials(first, random),
+    index: 0,
+    results: [],
+    queue, // tests still to run after this one ("Run all five")
+    awaitingAnswer: false, // true only while a trial is presented, so a quick double press can't answer the next one
+    nextTrialTimer: null,
+    stopCue: () => {},
+  };
   if (first.heading !== undefined) setHeading(first.heading);
   $("blind").classList.add("open");
   $("blind-title").textContent = first.title;
@@ -163,14 +172,14 @@ function startBlindTests(tests) {
     first.choices ? null : "A / D = turn, Space = it's dead ahead",
     "R = replay, Esc = stop",
   ].filter(Boolean).join("   ·   ");
-  setTimeout(presentTrial, BETWEEN_TRIALS_MS);
+  blind.nextTrialTimer = setTimeout(presentTrial, BETWEEN_TRIALS_MS);
 }
 
 function presentTrial() {
-  if (!blind) return;
   const { test, trials, index } = blind;
   $("blind-progress").textContent = `Trial ${index + 1} of ${trials.length}`;
   $("blind-flash").textContent = "";
+  blind.awaitingAnswer = true;
   playCue(trials[index].cue, test.repeatEveryS);
 }
 
@@ -194,12 +203,13 @@ function playCue(cue, repeatEveryS) {
 
 function recordAnswer(response) {
   const { trials, index } = blind;
+  blind.awaitingAnswer = false;
   blind.stopCue();
   blind.results.push({ answer: trials[index].answer, response });
   blind.index++;
   $("blind-flash").textContent = "Got it";
   if (blind.index >= trials.length) finishTest();
-  else setTimeout(presentTrial, BETWEEN_TRIALS_MS);
+  else blind.nextTrialTimer = setTimeout(presentTrial, BETWEEN_TRIALS_MS);
 }
 
 function finishTest() {
@@ -211,7 +221,10 @@ function finishTest() {
 }
 
 function closeBlind() {
-  blind?.stopCue();
+  if (blind) {
+    blind.stopCue();
+    clearTimeout(blind.nextTrialTimer);
+  }
   blind = null;
   $("blind").classList.remove("open");
 }
@@ -228,6 +241,7 @@ addEventListener("keydown", (event) => {
 
   const { test, trials, index } = blind;
   if (event.code === "Escape") return closeBlind();
+  if (!blind.awaitingAnswer) return; // between trials: nothing to answer or replay yet
   if (event.code === "KeyR") return playCue(trials[index].cue, test.repeatEveryS);
 
   if (test.choices) {

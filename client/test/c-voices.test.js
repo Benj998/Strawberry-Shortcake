@@ -73,3 +73,9 @@ test("limiter steals the weakest sounding voice when full", () => {
   assert.equal(lim.offer([{ strength: 0.05 }], 20).play.length, 0, "too weak to steal");
   assert.equal(lim.offer([{ strength: 0.05 }], 20 + VOICE_MS).play.length, 1, "slots free after decay");
 });
+
+test("silent echoes (strength 0) never take a voice", () => {
+  const lim = createVoiceLimiter(opts);
+  const { play } = lim.offer([{ strength: 0 }, { strength: 0 }, { strength: 0 }, { strength: 0.1 }], 0);
+  assert.deepEqual(play.map((p) => p.event.strength), [0.1]);
+});
