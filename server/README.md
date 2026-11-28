@@ -44,6 +44,7 @@ sim.phase, sim.bounds, sim.scores, sim.roundNumber, sim.lastResult, sim.debug.*
 
 - `POST /api/config?room=ID` with a JSON body of `CONFIG` overrides, e.g. `{"VIEW_LAMP_RANGE":150}`. Applies on the next tick, no restart. Unknown keys return 400. This is the hook for B's `?debug=1` sliders. `TICK_HZ` cannot change on the fly.
 - `GET /api/rooms` lists rooms, seeds, phases and seats.
+- `GET /debug?room=ID` is a debug viewer (`server/debug.html`). `&as=player` drives a sub with the keyboard and draws echoes and heard bearings (which the real client never does), and `&as=spectator` shows the whole truth. It is not the game client.
 
 ## Behaviour other parts should know
 

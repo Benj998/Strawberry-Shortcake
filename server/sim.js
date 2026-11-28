@@ -653,6 +653,7 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
   function snapshot() {
     return {
       t: "full",
+      time, // optional: sim clock, so a viewer can grow rings from rings[].t0
       subs: subs.map((s) => ({ x: s.x, y: s.y, h: s.h, speed: s.speed, hp: s.hp })),
       torpedoes: torps.map((t) => ({ x: t.x, y: t.y, h: t.h, owner: t.owner })),
       fish: registry

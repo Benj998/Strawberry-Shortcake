@@ -8,10 +8,12 @@
 //
 //   POST /api/config?room=ID   body: JSON config overrides (debug sliders), applied live.
 //   GET  /api/rooms            room list (debugging)
+//   GET  /debug?room=ID&as=player|spectator   Part A's debug viewer (server/debug.html)
 
 import http from "node:http";
 import os from "node:os";
-import { pathToFileURL } from "node:url";
+import { readFile } from "node:fs/promises";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { WebSocketServer } from "ws";
 import { CONFIG } from "../shared/config.js";
 import { parseConnectQuery } from "../shared/protocol.js";
@@ -19,6 +21,7 @@ import { createStaticHandler } from "../shared/node/static.js";
 import { applyClientMsg, createSim } from "./sim.js";
 
 const MAX_MSG_BYTES = 4096;
+const DEBUG_PAGE = fileURLToPath(new URL("./debug.html", import.meta.url));
 const ROOM_IDLE_MS = 60_000;
 const MAX_BUFFERED = 1 << 20;
 const HEARTBEAT_MS = 3000; // a socket that misses a pong this long is dropped (hotspot drop-outs)
@@ -108,6 +111,11 @@ export function startServer({ port = CONFIG.PORT, host = "0.0.0.0", seed = null,
         } catch (e) {
           return reply(res, 400, { error: String(e.message || e) });
         }
+      }
+      if (url.pathname === "/debug" || url.pathname === "/debug.html") {
+        const html = await readFile(DEBUG_PAGE);
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+        return res.end(html);
       }
       if (url.pathname === "/api/rooms") {
         return reply(
@@ -261,4 +269,5 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
     console.log(`  player:    http://${ip}:${s.port}/?room=duel`);
   }
   console.log(`  spectator: http://localhost:${s.port}/spectate.html?room=duel`);
+  console.log(`  debug:     http://localhost:${s.port}/debug?room=duel`);
 }
