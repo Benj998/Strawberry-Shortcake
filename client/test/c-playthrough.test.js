@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { CONFIG } from "../../shared/config.js";
+import { PLAN_CONFIG as CONFIG } from "../../shared/config.js"; // spec numbers, not current tuning
 import { AUDIO_FUNCTIONS, createAudioSpy } from "../../shared/audio-api.js";
 import { relAngle } from "../../shared/math.js";
 import {

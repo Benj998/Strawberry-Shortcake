@@ -8,7 +8,7 @@
 import { writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CONFIG as cfg } from "../shared/config.js";
+import { PLAN_CONFIG as cfg } from "../shared/config.js"; // fixtures are spec examples
 import { wrapAngle, relAngle, bearing, dist, clamp, rng, rayRectInside, fromAngle } from "../shared/math.js";
 import { validateServerMsg } from "../shared/protocol.js";
 

@@ -104,4 +104,14 @@ export function withOverrides(overrides = {}, base = CONFIG) {
   return Object.freeze({ ...base, ...overrides });
 }
 
+// The values PLAN.md section 3 specifies. CONFIG above is the team's current tuning
+// and may drift from these; tests that check the spec's numbers use PLAN_CONFIG so
+// retuning the game never breaks them.
+export const PLAN_VALUES = Object.freeze({
+  C: 400,
+  HEARD_THRESHOLD: 0.02,
+  REFLECT: Object.freeze({ sub: 0.9, rock: 0.7, wreck: 0.7, fish: 0.4, wall: 0.7 }),
+});
+export const PLAN_CONFIG = withOverrides(PLAN_VALUES);
+
 export default CONFIG;

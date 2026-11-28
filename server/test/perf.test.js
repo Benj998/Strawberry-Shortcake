@@ -8,7 +8,7 @@ import { cfg, placed } from "./helpers.js";
 
 test("A.5 tick with 2 subs, 40 fish, 2 torpedoes and a fresh 180-ray ping: p99 < 5 ms", () => {
   // Cooldowns off so every measured tick includes a fresh ping (the worst case).
-  const config = withOverrides({ PING_COOLDOWN: 0, TORP_COOLDOWN: 0, TORP_RANGE: 1e9 });
+  const config = withOverrides({ PING_COOLDOWN: 0, TORP_COOLDOWN: 0, TORP_RANGE: 1e9 }, cfg);
   const R = rng(5);
   const fish = Array.from({ length: 40 }, () => ({
     x: 100 + R() * 1000,
@@ -54,7 +54,7 @@ test("A.5 tick with 2 subs, 40 fish, 2 torpedoes and a fresh 180-ray ping: p99 <
 });
 
 test("A.5 no unbounded growth over a 10-minute simulated match", () => {
-  const sim = createSim({ seed: 8 });
+  const sim = createSim({ seed: 8, config: cfg });
   sim.setConnected(0, true);
   sim.setConnected(1, true);
   const R = rng(17);

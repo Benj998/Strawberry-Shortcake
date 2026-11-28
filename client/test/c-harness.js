@@ -7,7 +7,7 @@
 // A "cue" is a list of audio API calls to make, each `at` seconds after the
 // trial starts: [{ at, fn: "playEcho", args: { bearing, strength, pitch } }].
 
-import { CONFIG } from "../../shared/config.js";
+import { PLAN_CONFIG as CONFIG } from "../../shared/config.js"; // spec numbers, not current tuning
 import { wrapAngle, clamp } from "../../shared/math.js";
 
 const PI = Math.PI;

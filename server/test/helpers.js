@@ -1,6 +1,7 @@
 // Shared helpers for Part A tests (not a test file itself).
+// Tests run against PLAN_CONFIG (the spec's numbers), not the team's current tuning.
 import assert from "node:assert/strict";
-import { CONFIG } from "../../shared/config.js";
+import { PLAN_CONFIG as CONFIG } from "../../shared/config.js";
 import { validateServerMsg } from "../../shared/protocol.js";
 import { dist } from "../../shared/math.js";
 import { createSim } from "../sim.js";
