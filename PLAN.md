@@ -54,6 +54,7 @@ sonar/
     view.js               // first-person window renderer (the only in-game view)
     audio.js              // spatial audio engine
     hud.js                // cooldowns, speed, heading, score, messages
+    minimap.js            // global map: arena boundary + your own sub ONLY
     reveal.js             // end-of-round top-down truth (only in phase "over")
     debug.js              // ?debug=1 panel (sliders for config, mock events)
     spectate.html / spectate.js   // god view for the audience, never shown to players
@@ -77,7 +78,8 @@ sonar/
   | Fire torpedo (straight ahead only) | F |
 
 - **1 hit kills.** Best of 3 rounds.
-- **First person only.** The screen is the view out of your window: mostly **black**. You see only what your ambient glow (30 units, all round) or forward lamp (100 units, ±35°) lights up. **There is no map.** Anything further away is known only through spatial audio: direction from panning, distance from delay and loudness, motion from pitch.
+- **First person only.** The screen is the view out of your window: mostly **black**. You see only what your ambient glow (30 units, all round) or forward lamp (100 units, ±35°) lights up. Anything further away is known only through spatial audio: direction from panning, distance from delay and loudness, motion from pitch.
+- **Global map (minimap):** a small corner map that shows **only the arena boundary (including the shrinking edge) and your own sub** (position and heading). It never shows rocks, fish, the enemy, torpedoes, echoes or anything else from pings. It tells you where you are, not what is around you.
 - **Ping** is omnidirectional. It goes out in all directions and you hear its echoes come back from wherever they bounced.
 - **Torpedo** fires only along your current heading and travels in a straight line. To aim, you turn the whole sub, which means you have to point at where you *think* the enemy will be.
 - **Pinging gives you away.** The enemy hears your ping when it reaches them (bearing and loudness, no exact position, and no way to know when you pinged).
@@ -140,7 +142,8 @@ client → server
 server → player (30 Hz)
   {t:"state",
      you:{x,y,h,speed,hp,cdPing,cdTorp},
-     round:{n, scores:[a,b], phase:"wait|countdown|play|over", timeLeft, shrink},
+     round:{n, scores:[a,b], phase:"wait|countdown|play|over", timeLeft, shrink,
+            bounds:{x0,y0,x1,y1}},          // current (shrinking) arena edge, for the minimap
      visible:[{id,kind,x,y,h}],               // only what the window light reaches
      echoes:[{x,y,strength,pitch}],           // your echoes that arrive THIS tick
      heard:[{kind:"ping|torpedo|launch|collision", bearing, strength, pitch}] }
@@ -155,7 +158,7 @@ Notes:
 - `bearing` is **absolute** (radians, world frame). Convention: `x` right, `y` down, heading `h` points along `(cos h, sin h)`, and relative angle `rel = atan2(dy,dx) − h` is positive to the **right**.
 - `echoes` never include `kind`. Players must infer type from loudness, pitch and what shows up in the window.
 - `echoes` still carry `x,y` so the client can compute bearing. The client **does not draw them**; they only drive audio.
-- Rocks and wrecks are sent only through `visible` (window range). The client has no map data in advance.
+- Rocks and wrecks are sent only through `visible` (window range). The client has no map data in advance. The minimap uses only `you` and `round.bounds`.
 - `visible.kind` is one of `sub|fish|rock|wreck|torpedo`. `decoy` is reserved for later.
 
 ---
@@ -215,11 +218,11 @@ Each tick, for each player, include entities (rocks, wrecks, fish, torpedoes, th
 
 ### 6.1 Main loop (main.js)
 - Connect, send inputs, keep `you`, `round`, `visible`.
-- Each `state` message: pass `visible` to the view, and pass every `echoes` and `heard` entry straight to audio (`dispatch`). Echoes are **not stored or drawn**.
+- Each `state` message: pass `visible` to the view, pass only `you` and `round.bounds` to the minimap, and pass every `echoes` and `heard` entry straight to audio (`dispatch`). Echoes are **not stored or drawn**.
 - Each frame: `audio.setHeading(you.h)` so sounds stay anchored in the world while you turn.
 - No clock sync needed. Events arrive at the moment they should be perceived.
 
-### 6.2 First-person view (view.js) — the only in-game view
+### 6.2 First-person view (view.js) — the main in-game view
 - Full-screen canvas showing the window, framed by a hull/porthole ring (rivets drawn in canvas), mostly **black**.
 - For each `visible` item: `rel = atan2(dy,dx) − h`, `dist`. Skip if `|rel| > FOV/2` unless inside the ambient radius (then draw it clamped to the window edge, as a dim shape at the side). `x = centre + rel/FOV · width`, `size = k / dist`, `alpha = 1 − dist / lampRange`.
 - Shapes (original, simple):
@@ -235,12 +238,18 @@ Each tick, for each player, include entities (rocks, wrecks, fish, torpedoes, th
   - **Heading tape:** a tick scale along the top of the window frame (a tick every 10°, a label every 45°, N/E/S/W), scrolling as you turn. It shows only your own heading, never contacts.
   - These are purely cosmetic and generated on the client from a fixed seed. They carry **no information** about the enemy, rocks or fish.
 - Atmosphere: a vignette, a subtle sway, and a faint lamp cone.
-- **No map, no blips, no bearing markers.** Nothing on screen tells you where anything outside the light is.
+- **No blips, no bearing markers.** Apart from the minimap's boundary and own-sub marker (6.4), nothing on screen tells you where anything outside the light is.
 
 ### 6.3 HUD (hud.js)
 Overlay on the view: ping and torpedo cooldown bars, speed gauge (including reverse), score, round timer, "arena shrinking" warning, round overlays (waiting, countdown, over).
 
-### 6.4 Audio (audio.js) — the main sense
+### 6.4 Global map (minimap.js)
+- A small top-down inset in a corner (about 20% of the screen height), uniform scale, arena aspect ratio preserved.
+- Draws **exactly two things**: the arena boundary rectangle from `round.bounds` (the original 1200 × 800 edge faint, the current shrinking edge bright, flashing when shrinking starts), and your own sub as a triangle at `you.x, you.y` pointing along `you.h`.
+- Inputs are only `you` and `round.bounds`. It is never passed `visible`, `echoes`, `heard` or anything else, so it cannot leak contacts even by accident.
+- No grid, no rocks, no fish, no enemy, no torpedoes, no ping rings, no echo points. Those may be added later as an explicit design change, not quietly.
+
+### 6.5 Audio (audio.js) — the main sense
 Set up once on the "Click to dive" button (browsers block audio before a user gesture). One `AudioContext`, one shared `ConvolverNode` reverb (generate an impulse from decaying noise, no file needed), a master gain with headroom.
 
 **World-anchored panning:** sources are placed in the world by absolute bearing, `pos = (cos b, 0, sin b) × k` (world `x → x`, world `y → z`), with a fixed `k` (volume carries distance, not the panner). The listener sits at the origin and its orientation is set every frame from the heading: forward `(cos h, 0, sin h)`, up `(0, 1, 0)`. This makes a sound at `rel > 0` come from the right, and a sound that is still ringing **moves across your ears when you turn**, so turning toward a sound is a natural way to find it. Panner: `PannerNode` with HRTF.
@@ -260,15 +269,15 @@ Design rules:
 - Terrain echoes are many and weak: voice-limit them (see PARTS.md C.2) so a ping sounds like a sweep that sketches the surroundings, not a wall of noise.
 - There is **no visual fallback**. If the audio is not clear enough to play blind, fix the audio.
 
-### 6.5 Debug panel (debug.js, `?debug=1`)
+### 6.6 Debug panel (debug.js, `?debug=1`)
 - Sliders bound to config values, applied live on the server (dev only).
 - "Mock events" buttons: fire a fake echo at a chosen bearing, strength and pitch, a fake enemy ping, a fake torpedo whine. **This lets the audio person work with no server.**
 - Dev-only top-down god view overlay (never enabled in the demo build), show the `visible` list, show message rate.
 
-### 6.6 End-of-round reveal (reveal.js)
-Only in phase `over`: a top-down picture of `result.truth` (both subs, torpedo paths, where each of your pings' echoes actually came from). This is the "aha" moment and the only time a player sees a map. It disappears when the next countdown starts.
+### 6.7 End-of-round reveal (reveal.js)
+Only in phase `over`: a top-down picture of `result.truth` (both subs, torpedo paths, where each of your pings' echoes actually came from). This is the "aha" moment and the only time a player sees anything other than the boundary and themselves on a map. It disappears when the next countdown starts.
 
-### 6.7 Spectator (spectate.html)
+### 6.8 Spectator (spectate.html)
 - For the audience and projector only. Full truth: both subs, torpedoes, fish, rocks, rings expanding.
 - For each player, the points their recent enemy echoes came from (`echoesHeard`), with a dotted line to where the enemy really is now, labelled with the age. This is the **demo view**: it makes the delay obvious in two seconds while the players themselves only have a window and their ears.
 
@@ -291,7 +300,7 @@ Roles (adjust to team size): **A** server/sim, **B** client, first-person view, 
 
 ### M1 Skeleton (Sat 14:50–16:15)
 - A: `index.js` with static serving and ws rooms. `sim.js` ticks, moves subs from turn/thrust inputs (forwards and backwards). `world.js` generates the mirrored map from a seed.
-- B: full-screen view canvas, keyboard input sent, rocks in `visible` drawn as placeholder shapes, heading tape and world-anchored marine snow (so turning is visible from minute one), HUD speed.
+- B: full-screen view canvas, keyboard input sent, rocks in `visible` drawn as placeholder shapes, heading tape and world-anchored marine snow (so turning is visible from minute one), HUD speed, minimap with boundary and own sub.
 - C: audio engine skeleton with the "Click to dive" button, one test tone panned by bearing, `setHeading` rotating the listener, and the debug panel with mock buttons.
 - **Accept:** two browser tabs join one room, each steers its own sub forwards and backwards, turning visibly slides the snow and heading tape, rocks appear in the window when close, nobody sees the other unless within lamp range.
 
@@ -302,7 +311,7 @@ Roles (adjust to team size): **A** server/sim, **B** client, first-person view, 
 - **Accept:** a stationary target at distance 200 returns its echo at **t = 1.0 s** (2·200/400), heard from the correct side. A torpedo goes exactly where the crosshair points. A torpedo kill ends a round. Two people can play a full match using only the window and their ears.
 
 ### M3 Audio (Sat evening)
-- C: echo, enemy ping and torpedo voices per section 6.4, voice limiting, reverb. Test with mock events.
+- C: echo, enemy ping and torpedo voices per section 6.5, voice limiting, reverb. Test with mock events.
 - A: torpedo position history and delayed torpedo noise.
 - B: tuning pass using the debug panel and playtests.
 - **Accept:** blind test (screen off, headphones on): a teammate can tell **enemy ping vs echo**, **approaching vs receding**, and **left / right / ahead / behind** by sound alone, at least 8 out of 10 each.
@@ -344,7 +353,7 @@ Run with `node tools/echo-test.js`. Each prints PASS or FAIL.
 | Hard to hit with a forward-only torpedo | Crosshair, blast radius, torpedo speed, playtest the turn rate |
 | Stalling | Shrinking arena |
 | Players don't realise echoes are old | Tutorial line, end-of-round reveal, spectator view. **Never cut the reveal.** |
-| Too disorienting with no map | World-anchored snow, seabed and heading tape show turning and speed, terrain echoes sketch the surroundings, collision thump. If playtests fail, widen `VIEW_LAMP_RANGE` before adding any map. |
+| Too disorienting | Minimap shows where you are in the arena, world-anchored snow, seabed and heading tape show turning and speed, terrain echoes sketch the surroundings, collision thump. If playtests still fail, widen `VIEW_LAMP_RANGE` before adding anything else to the minimap. |
 | Venue wifi | Local server on a hotspot, test before Sunday |
 | Autoplay audio | "Click to dive" overlay |
 | Scope creep | Freeze Sun 12:30. Anything not done by then is cut. |

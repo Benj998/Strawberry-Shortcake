@@ -2,7 +2,7 @@
 
 `PLAN.md` describes the whole game. This file splits the work into **three parts that can be built and tested separately**, joined only by a frozen contract. Nobody needs another part to be finished before they can start or test.
 
-The player sees **only a first-person window** with a short light range. There is no map. Everything outside the light is perceived through **spatial audio**, so audio is a full part of its own.
+The player sees a **first-person window** with a short light range, plus a small **global map that shows only the arena boundary and their own sub**. Everything outside the light is perceived through **spatial audio**, so audio is a full part of its own.
 
 ```
         ┌──────────────────────┐
@@ -23,7 +23,7 @@ The player sees **only a first-person window** with a short light range. There i
 | Part | Owner | Folder(s) | Runs without the others using |
 |---|---|---|---|
 | **A** Server and simulation | _name_ | `server/`, `tools/headless-client.js` | Headless test clients (no browser) |
-| **B** Client, first-person view, HUD | _name_ | `client/main.js`, `client/net.js`, `client/state.js`, `client/view.js`, `client/hud.js`, `client/reveal.js`, `client/spectate.*`, `client/lib/` (B files), `client/test/view-test.html`, `tools/mock-server.js` | A mock server replaying fixtures |
+| **B** Client, first-person view, HUD | _name_ | `client/main.js`, `client/net.js`, `client/state.js`, `client/view.js`, `client/hud.js`, `client/minimap.js`, `client/reveal.js`, `client/spectate.*`, `client/lib/` (B files), `client/test/view-test.html`, `tools/mock-server.js` | A mock server replaying fixtures |
 | **C** Spatial audio | _name_ | `client/audio.js`, `client/lib/audio-map.js`, `client/test/audio-test.html` | A standalone test page with fake events |
 
 **Shared (touch only by agreement):** `shared/config.js`, `shared/math.js`, `fixtures/`, and this contract.
@@ -60,7 +60,7 @@ client → server
 server → player, 30 Hz
   {t:"state",
      you:{x,y,h,speed,hp,cdPing,cdTorp},                 // cd* = seconds remaining, speed < 0 = reversing
-     round:{n,scores:[a,b],phase:"wait|countdown|play|over",timeLeft,shrink},
+     round:{n,scores:[a,b],phase:"wait|countdown|play|over",timeLeft,shrink,bounds:{x0,y0,x1,y1}},  // bounds = current arena edge
      visible:[{id,kind:"sub|fish|rock|wreck|torpedo",x,y,h}],   // "decoy" reserved for later
      echoes:[{x,y,strength,pitch}],                      // echoes of YOUR ping arriving this tick
      heard:[{kind:"ping|torpedo|launch|collision",bearing,strength,pitch}] }
@@ -112,7 +112,7 @@ Minimal example:
 
 ```json
 {"t":"state","you":{"x":200,"y":400,"h":0,"speed":30,"hp":1,"cdPing":0,"cdTorp":4.2},
- "round":{"n":1,"scores":[0,0],"phase":"play","timeLeft":120,"shrink":0},
+ "round":{"n":1,"scores":[0,0],"phase":"play","timeLeft":120,"shrink":0,"bounds":{"x0":0,"y0":0,"x1":1200,"y1":800}},
  "visible":[{"id":"r1","kind":"rock","x":250,"y":410,"h":0}],
  "echoes":[{"x":600,"y":380,"strength":0.4,"pitch":1.29}],
  "heard":[{"kind":"ping","bearing":3.14,"strength":0.3,"pitch":0.9}]}
@@ -190,7 +190,7 @@ sim.snapshot()                                   // full truth (spectator `full`
 **Rounds, world and registry**
 28. Map generation: same seed gives the same map. The map is mirrored. Spawns are not inside rocks and are at least 400 units apart.
 29. Round flow: `wait → countdown → play → over → next`. Best of 3 ends the match. A disconnected player forfeits after a timeout.
-30. Shrink: after `SHRINK_START` the bounds shrink at the configured rate, a sub outside is pushed back in, rays reflect off the new bounds.
+30. Shrink: after `SHRINK_START` the bounds shrink at the configured rate, a sub outside is pushed back in, rays reflect off the new bounds, and every `state.round.bounds` matches the server's current bounds (full arena before shrinking).
 31. Sub vs rock: the sub is pushed out, speed set to 0, and the enemy hears `collision`.
 32. Fish: wander, bounce off walls, return echoes with `R = 0.4` and small Doppler.
 33. **Extensibility:** `sim.addReflector({kind:"testdecoy", R:0.9, absorbsTorpedo:true, ...})` returns echoes like a sub and absorbs torpedoes, with **no** changes to `sim.js` beyond the registry. (This is the hook for future decoys.)
@@ -224,10 +224,10 @@ All of A.3 pass, A.4 passes, A.5 is within budget, A.6 is ticked, and `server/RE
 
 # PART B — Client, first-person view, HUD, spectator
 
-**Goal:** a playable client that connects, sends input, draws the **first-person window** (the only in-game view) and HUD from `state` messages, and routes every echo and heard event to audio. **Developed and tested against a mock server**, never needing Part A.
+**Goal:** a playable client that connects, sends input, draws the **first-person window**, the boundary-only **minimap** and HUD from `state` messages, and routes every echo and heard event to audio. **Developed and tested against a mock server**, never needing Part A.
 
 ## B.1 Scope
-`client/index.html` (full-screen view canvas + HUD overlay + "Click to dive"), `client/net.js` (ws connect/reconnect, send), `client/state.js` (pure reducer), `client/main.js` (input, loop, `dispatch`), `client/view.js` (first-person renderer), `client/lib/view-math.js` (pure projection), `client/lib/refs.js` (pure world-anchored reference points), `client/hud.js`, `client/reveal.js` (end-of-round top-down), `client/spectate.html/.js`, `client/lib/transform.js` (world↔screen for reveal and spectator), `client/test/view-test.html`, and `tools/mock-server.js`.
+`client/index.html` (full-screen view canvas + HUD overlay + "Click to dive"), `client/net.js` (ws connect/reconnect, send), `client/state.js` (pure reducer), `client/main.js` (input, loop, `dispatch`), `client/view.js` (first-person renderer), `client/lib/view-math.js` (pure projection), `client/lib/refs.js` (pure world-anchored reference points), `client/hud.js`, `client/minimap.js` (global map: boundary + own sub only), `client/reveal.js` (end-of-round top-down), `client/spectate.html/.js`, `client/lib/transform.js` (world↔screen for minimap, reveal and spectator), `client/test/view-test.html`, and `tools/mock-server.js`.
 
 ## B.2 Mock server (build first, 45 minutes)
 `node tools/mock-server.js --script fixtures/script.duel.json --speed 1` serves `client/` and a websocket that replays the scripted messages with the right timing and logs player inputs. It also accepts `--loop` and `--speed 4`. It also has a `--free` mode that integrates `turn/thrust` locally so the view can be driven by keyboard with scripted rocks and fish around. Part C's test page can reuse it too.
@@ -240,7 +240,9 @@ All of A.3 pass, A.4 passes, A.5 is within budget, A.6 is ticked, and `server/RE
   - **Seabed:** dim floor below a horizon line, with ridges/ripples anchored at fixed world bearings (every 15°) and distances, so they sweep sideways on turns and scroll with speed.
   - **Heading tape:** ticks every 10° with labels every 45° (N/E/S/W) along the top of the frame, scrolling with `h`.
 - Shapes: sub (dark ellipse + tower + dim cabin light), fish (bright-edged ellipses), rock/wreck (jagged polygons seeded by id), torpedo (thin cylinder, dull red tail), decoy (reserved placeholder buoy).
-- **No map, no blips, no bearing markers** during play. Echoes are never drawn.
+- **No blips, no bearing markers** during play. Echoes are never drawn.
+
+**Global map (minimap):** a corner inset drawing **only** the arena boundary (original edge faint, current `round.bounds` bright) and your own sub as a heading triangle. Its render function takes `(you, bounds)` and nothing else. No rocks, fish, enemy, torpedoes, ping rings or echo points.
 
 ## B.4 Pure functions (tested in Node, no DOM)
 - `state.js`: `applyMessage(state, msg) → {state, audioCalls}` handles `state` (updates `you`, `round`, `visible`; turns every `echoes`/`heard` entry into an audio call list; does **not** keep echoes), and `result`.
@@ -249,6 +251,7 @@ All of A.3 pass, A.4 passes, A.5 is within budget, A.6 is ticked, and `server/RE
 - `lib/transform.js`: `worldToScreen(p, canvasSize, arena)` and `screenToWorld` (reveal and spectator only).
 - `inputFromKeys(keysDown) → {turn, thrust}`.
 - `hud.js`: `cooldownFraction(remaining, total)`, `speedGauge(speed, cfg) → [−1..1]`.
+- `minimap.js`: `minimapShapes(you, bounds, arena, size) → [{type:"rect"|"sub", ...}]` (pure; the canvas code only draws this list).
 
 ## B.5 Unit tests (`client/test/b-*.test.js`) — all required
 **State and dispatch**
@@ -273,13 +276,19 @@ All of A.3 pass, A.4 passes, A.5 is within budget, A.6 is ticked, and `server/RE
 13. Seabed lines are anchored in the world: the same `(you)` gives the same lines, and turning shifts them by the same amount as `headingTicks`.
 14. Reference generators take no game input other than `you` (pass a state with an enemy in it and check the output is identical without it).
 
+**Minimap**
+15. `minimapShapes` returns exactly the outer edge, the current bounds and one `sub` shape, and nothing else, for any input.
+16. Own sub at the arena centre with `h = 0` → triangle at the inset centre pointing right; at `(0,0)` → top-left corner. Shrinking `bounds` shrink the inner rectangle proportionally.
+17. Leak check: calling the minimap code path with a full `state` containing `visible`, `echoes` and `heard` produces output identical to calling it with only `you` and `bounds`.
+
 **HUD, reveal, spectator**
-15. `cooldownFraction` clamped to [0,1]; `speedGauge` maps `−SUB_MAX_REVERSE..SUB_MAX_SPEED` onto `−1..1` with 0 at rest.
-16. `worldToScreen` and `screenToWorld` are inverses, arena corners map to canvas corners, aspect ratio preserved.
-17. Spectator line: given `echoesHeard` and true positions, `echoLine(player)` returns a segment from the echo point to the true point and an age label (`"2.4s"`).
+18. `cooldownFraction` clamped to [0,1]; `speedGauge` maps `−SUB_MAX_REVERSE..SUB_MAX_SPEED` onto `−1..1` with 0 at rest.
+19. `worldToScreen` and `screenToWorld` are inverses, arena corners map to canvas corners, aspect ratio preserved.
+20. Spectator line: given `echoesHeard` and true positions, `echoLine(player)` returns a segment from the echo point to the true point and an age label (`"2.4s"`).
 
 ## B.6 Visual and behaviour checks (manual, against the mock server)
-- [ ] Screen is black except the lit area, snow, seabed and heading tape. No map, no blips, no markers.
+- [ ] Screen is black except the lit area, snow, seabed, heading tape and the minimap. No blips, no markers.
+- [ ] Minimap shows only the boundary and your sub; the triangle moves and turns with you, and the inner edge shrinks after `SHRINK_START`. Nothing appears on it when you ping, get pinged, or a torpedo passes.
 - [ ] Turning in place with nothing lit is still obvious (snow, seabed and tape slide). Speeding up and reversing are obvious from the snow.
 - [ ] Rocks and fish appear only when inside the lamp cone or ambient glow, on the correct side, and stay stable between frames.
 - [ ] Crosshair matches where a torpedo goes (check with `--free` mode and a scripted rock).
@@ -297,16 +306,16 @@ All of A.3 pass, A.4 passes, A.5 is within budget, A.6 is ticked, and `server/RE
 B.5 passes, B.6 is ticked and signed by someone else, B.7 is within budget, and the page works end to end with `tools/mock-server.js` for the whole duel script.
 
 ## B.9 Order of work
-1. Mock server and fixtures (until ~15:30), then `net.js`, input, view canvas with heading tape and snow so movement is visible (M1).
+1. Mock server and fixtures (until ~15:30), then `net.js`, input, view canvas with heading tape and snow so movement is visible, minimap (M1).
 2. `project`, placeholder shapes, crosshair, `dispatch` to a stub audio, HUD, tests 1–12 (until ~18:30).
 3. Evening: round overlays, reveal, reconnect, wire `dispatch` to C's real audio when it lands.
-4. Sunday: seabed, shape and atmosphere polish, spectator, tests 13–17, tutorial text.
+4. Sunday: seabed, shape and atmosphere polish, spectator, tests 13–20, tutorial text.
 
 ---
 
 # PART C — Spatial audio
 
-**Goal:** the main sense. With no map, players must be able to find the enemy, tell it from fish and rocks, and judge its motion **by ear alone**. Developed on a standalone test page with fake events, never needing A or B.
+**Goal:** the main sense. The minimap shows only the boundary and yourself, so players must be able to find the enemy, tell it from fish and rocks, and judge its motion **by ear alone**. Developed on a standalone test page with fake events, never needing A or B.
 
 ## C.1 Scope
 `client/audio.js`, `client/lib/audio-map.js` (pure parameter mapping), and the manual harness page `client/test/audio-test.html`.
@@ -403,6 +412,7 @@ Start once **each part is "ready to integrate"** (all its tests green and its ma
 | I4 | Enemy pings while the other player is stationary | The dry bright ping comes from the emission point's direction, no reverb |
 | I5 | Torpedo fired toward a player | Rising whine from the right direction, pitch falls as it passes |
 | I6 | Torpedo aim | A torpedo fired with a rock under the crosshair hits that rock |
+| I7a | Minimap | Your triangle on the minimap matches your true position and heading on the spectator view; the minimap shows nothing else during a full round |
 | I7 | View vs truth | An object visible at left/right in the window is at the matching side on the dev god view |
 | I8 | Full match | Best of 3 completes, reveal shows true positions, spectator matches, score updates |
 | I9 | Fog of war (end to end) | With devtools open, the enemy's position never appears in any received message except echoes, `visible` inside the light, and `result.truth` |
