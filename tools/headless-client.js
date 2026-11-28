@@ -111,8 +111,20 @@ async function wireTest() {
     const errs = [...p0.errors, ...p1.errors, ...spec.errors];
     check("every message passes the protocol validators", errs.length === 0, errs[0] ?? "");
 
-    // 5. Killing a client mid-round does not crash the room.
-    p1.ws.terminate();
+    // 5. A page refresh: the new tab connects while the old seat is still held,
+    //    then takes the seat when the old socket closes.
+    const p1b = await connect(base, room, "player");
+    await sleep(200);
+    const gotFullFirst = p1b.msgs.some((x) => x.m.t === "full");
+    p1.ws.close();
+    await sleep(400);
+    const mark = p1b.msgs.length;
+    await sleep(300);
+    const nowState = p1b.msgs.slice(mark).some((x) => x.m.t === "state");
+    check("a refreshed tab takes the freed seat", gotFullFirst && nowState && sim.isConnected(1));
+
+    // 6. Killing a client mid-round does not crash the room.
+    p1b.ws.terminate();
     await sleep(300);
     const after = p0.msgs.length;
     await sleep(300);

@@ -21,6 +21,7 @@ import { applyClientMsg, createSim } from "./sim.js";
 const MAX_MSG_BYTES = 4096;
 const ROOM_IDLE_MS = 60_000;
 const MAX_BUFFERED = 1 << 20;
+const HEARTBEAT_MS = 3000; // a socket that misses a pong this long is dropped (hotspot drop-outs)
 
 export function startServer({ port = CONFIG.PORT, host = "0.0.0.0", seed = null, config = CONFIG, log = console.log } = {}) {
   const rooms = new Map();
@@ -36,6 +37,7 @@ export function startServer({ port = CONFIG.PORT, host = "0.0.0.0", seed = null,
       sim: createSim({ seed: roomSeed, config }),
       players: [null, null],
       spectators: new Set(),
+      waiting: [], // role=player sockets that found both seats taken (e.g. a page refresh)
       emptySince: null,
       timer: null,
     };
@@ -130,20 +132,41 @@ export function startServer({ port = CONFIG.PORT, host = "0.0.0.0", seed = null,
   });
 
   const wss = new WebSocketServer({ server, maxPayload: MAX_MSG_BYTES });
+  function takeSeat(room, ws, seat) {
+    room.spectators.delete(ws);
+    room.waiting = room.waiting.filter((w) => w !== ws);
+    room.players[seat] = ws;
+    ws.seat = seat;
+    room.sim.setConnected(seat, true);
+    log(`[room ${room.id}] player ${seat} joined`);
+  }
+
+  const heartbeat = setInterval(() => {
+    for (const ws of wss.clients) {
+      if (ws.alive === false) {
+        ws.terminate();
+        continue;
+      }
+      ws.alive = false;
+      ws.ping();
+    }
+  }, HEARTBEAT_MS);
+
   wss.on("connection", (ws, req) => {
     const q = parseConnectQuery((req.url || "").split("?")[1] || "");
     const room = getRoom(q.room);
-    let seat = -1;
-    if (q.role === "player") seat = room.players.findIndex((p) => p === null);
-    if (seat >= 0) {
-      room.players[seat] = ws;
-      room.sim.setConnected(seat, true);
-      log(`[room ${room.id}] player ${seat} joined`);
-    } else {
+    ws.seat = -1;
+    ws.alive = true;
+    ws.on("pong", () => (ws.alive = true));
+    const free = q.role === "player" ? room.players.findIndex((p) => p === null) : -1;
+    if (free >= 0) takeSeat(room, ws, free);
+    else {
       room.spectators.add(ws);
-      log(`[room ${room.id}] spectator joined`);
+      if (q.role === "player") room.waiting.push(ws);
+      log(`[room ${room.id}] ${q.role === "player" ? "player waiting for a seat" : "spectator joined"}`);
     }
     ws.on("message", (data) => {
+      const seat = ws.seat;
       if (seat < 0) return;
       let m;
       try {
@@ -159,10 +182,15 @@ export function startServer({ port = CONFIG.PORT, host = "0.0.0.0", seed = null,
     });
     ws.on("error", () => {});
     ws.on("close", () => {
+      const seat = ws.seat;
+      room.waiting = room.waiting.filter((w) => w !== ws);
       if (seat >= 0 && room.players[seat] === ws) {
         room.players[seat] = null;
         room.sim.setConnected(seat, false);
         log(`[room ${room.id}] player ${seat} left`);
+        // A player who connected while the seats were full (a refresh) takes the seat.
+        const next = room.waiting.shift();
+        if (next && next.readyState === next.OPEN) takeSeat(room, next, seat);
       } else room.spectators.delete(ws);
     });
   });
@@ -178,6 +206,7 @@ export function startServer({ port = CONFIG.PORT, host = "0.0.0.0", seed = null,
         getRoom,
         port: actualPort,
         close() {
+          clearInterval(heartbeat);
           for (const r of rooms.values()) clearInterval(r.timer);
           rooms.clear();
           for (const c of wss.clients) c.terminate();
