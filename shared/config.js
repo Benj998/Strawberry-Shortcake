@@ -1,0 +1,107 @@
+// SONAR shared config. Imported by the server (Node) and the client (browser),
+// so this file must stay plain ES with no Node or DOM APIs.
+//
+// Contract rule (PARTS.md section 1): keys may be ADDED, never renamed or removed
+// without all three owners agreeing. Values are starting guesses to tune.
+//
+// Units: distances in world units, times in seconds, angles in radians.
+
+const DEG = Math.PI / 180;
+
+export const CONFIG = Object.freeze({
+  // --- Simulation ---
+  TICK_HZ: 30,
+  ARENA_W: 1200,
+  ARENA_H: 800,
+  C: 400, // speed of sound, units/s
+
+  // --- Submarine (PLAN 5.1) ---
+  SUB_MAX_SPEED: 50, // forwards
+  SUB_MAX_REVERSE: 20, // backwards, stored as speed -20
+  SUB_ACCEL: 40, // units/s^2 while thrust held; speed holds when thrust = 0
+  SUB_TURN_RATE: 1.2, // rad/s
+  SUB_RADIUS: 8, // collision radius
+  SPAWN_MIN_DIST: 400,
+
+  // --- Ping and echoes (PLAN 5.3) ---
+  PING_COOLDOWN: 3,
+  PING_POWER: 1.0,
+  ALPHA: 0.002, // absorption per unit of path
+  ECHO_THRESHOLD: 0.05,
+  HEARD_THRESHOLD: 0.02,
+  // Reflectivity R per kind. A future "decoy" kind adds one entry here.
+  REFLECT: Object.freeze({ sub: 0.9, rock: 0.7, wreck: 0.7, fish: 0.4, wall: 0.7 }),
+  TERRAIN_RAYS: 180, // full 360 degrees, one per 2 degrees
+  DOPPLER_CLAMP: Object.freeze([0.6, 1.6]),
+
+  // --- Torpedo (PLAN 5.4), forward only ---
+  TORP_SPEED: 120,
+  TORP_RANGE: 600,
+  TORP_COOLDOWN: 12,
+  TORP_ARM_DIST: 30,
+  TORP_BLAST: 25,
+  TORP_NOISE_INTERVAL: 0.1, // heard {kind:"torpedo"} cadence
+  TORP_NOISE_HISTORY: 2, // seconds of position history kept per torpedo
+
+  // --- World (PLAN 5.5) ---
+  ROCK_COUNT: [8, 12],
+  ROCK_RADIUS: [20, 60],
+  WRECK_COUNT: [1, 2],
+  WRECK_RADIUS: [50, 80],
+  FISH_SCHOOLS: [3, 5],
+  FISH_PER_SCHOOL: [6, 10],
+  FISH_RADIUS: 3,
+  FISH_SPEED: 15,
+
+  // --- Rounds and shrink (PLAN 2, 5.6) ---
+  COUNTDOWN: 3,
+  OVER_TIME: 5, // seconds of reveal between rounds
+  ROUNDS_TO_WIN: 2, // best of 3
+  DISCONNECT_FORFEIT: 10, // seconds before a disconnected player forfeits
+  SHRINK_START: 60,
+  SHRINK_RATE: 5, // units/s per side
+  SHRINK_MIN_W: 400,
+  SHRINK_MIN_H: 300,
+
+  // --- First-person view (PLAN 6.2) ---
+  VIEW_AMBIENT: 30,
+  VIEW_LAMP_RANGE: 100,
+  VIEW_FOV: 70 * DEG, // full lamp cone width, i.e. +/-35 degrees
+  SNOW_COUNT: 150,
+  SEABED_STEP: 15 * DEG,
+  HEADING_TICK_STEP: 10 * DEG,
+
+  // --- Minimap (PLAN 6.4) ---
+  MINIMAP_HEIGHT_FRAC: 0.2,
+
+  // --- Client input (PARTS B.5) ---
+  INPUT_HEARTBEAT_HZ: 10,
+
+  // --- Audio (PLAN 6.5, PARTS C.2) ---
+  BASE_PITCH: 880, // Hz
+  TORP_WHINE_BASE: 300, // Hz
+  ECHO_DECAY: 0.6,
+  ENEMY_PING_DECAY: 0.25,
+  ENEMY_PING_HIGHPASS: 400, // Hz
+  ECHO_CUTOFF_BASE: 800, // Hz, cutoff = base + strength * span
+  ECHO_CUTOFF_SPAN: 3000,
+  TORP_FADE: 0.3, // seconds after the last updateTorpedo
+  VOICE_WINDOW: 0.1, // seconds
+  VOICE_MAX_PER_WINDOW: 3,
+  VOICE_MAX_TOTAL: 12,
+  PAN_DISTANCE: 1, // fixed k in pos = (cos b, 0, sin b) * k
+
+  // --- Server ---
+  PORT: 3000,
+});
+
+// Returns a new frozen config with some values replaced (tests, debug sliders).
+// Unknown keys are rejected so typos fail loudly.
+export function withOverrides(overrides = {}, base = CONFIG) {
+  for (const k of Object.keys(overrides)) {
+    if (!(k in base)) throw new Error(`Unknown config key: ${k}`);
+  }
+  return Object.freeze({ ...base, ...overrides });
+}
+
+export default CONFIG;

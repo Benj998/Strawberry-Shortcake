@@ -1,0 +1,31 @@
+{
+  "t": "state",
+  "you": {
+    "x": 900,
+    "y": 300,
+    "h": -3.142,
+    "speed": 0,
+    "hp": 1,
+    "cdPing": 1.5,
+    "cdTorp": 0
+  },
+  "round": {
+    "n": 1,
+    "scores": [
+      0,
+      0
+    ],
+    "phase": "play",
+    "timeLeft": 120,
+    "shrink": 0,
+    "bounds": {
+      "x0": 0,
+      "y0": 0,
+      "x1": 1200,
+      "y1": 800
+    }
+  },
+  "visible": [],
+  "echoes": [],
+  "heard": []
+}
