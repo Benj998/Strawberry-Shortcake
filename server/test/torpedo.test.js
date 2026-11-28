@@ -1,0 +1,124 @@
+// PARTS A.3 tests 21-27 (torpedoes, forward only).
+import test from "node:test";
+import assert from "node:assert/strict";
+import { wrapAngle } from "../../shared/math.js";
+import { cfg, placed, run, heardOf, approx, DT } from "./helpers.js";
+
+const far = { x: 1100, y: 100, h: 0 };
+
+test("21. torpedo spawns at the nose, flies along h at TORP_SPEED (even when reversing), dies at TORP_RANGE", () => {
+  const h = 0.3;
+  const sim = placed({ subs: [{ x: 300, y: 400, h, speed: -20 }, far] });
+  assert.equal(sim.fire(0), true);
+  const [t] = sim.debug.torpedoes;
+  approx(t.x, 300 + Math.cos(h) * cfg.SUB_RADIUS, 1e-9);
+  approx(t.y, 400 + Math.sin(h) * cfg.SUB_RADIUS, 1e-9);
+  const sx = t.x;
+  const sy = t.y;
+  run(sim, 1);
+  approx(t.x - sx, Math.cos(h) * cfg.TORP_SPEED, 1e-6);
+  approx(t.y - sy, Math.sin(h) * cfg.TORP_SPEED, 1e-6);
+  let gone = null;
+  run(sim, 6, (sm) => {
+    if (gone === null && sm.debug.torpedoes.length === 0) gone = sm.time;
+  });
+  approx(gone, cfg.TORP_RANGE / cfg.TORP_SPEED, DT + 1e-9, "lifetime");
+});
+
+test("22. turning after firing does not change the torpedo's path", () => {
+  const sim = placed({ subs: [{ x: 300, y: 400, h: 0 }, far] });
+  sim.fire(0);
+  sim.setInput(0, { turn: 1, thrust: 1 });
+  run(sim, 2);
+  const [t] = sim.debug.torpedoes;
+  assert.equal(t.h, 0);
+  approx(t.y, 400, 1e-9);
+  assert.ok(Math.abs(wrapAngle(sim.debug.subs[0].h)) > 1, "the sub did turn");
+});
+
+test("23. a torpedo within TORP_BLAST of the enemy kills them, ends the round, scores", () => {
+  const sim = placed({ subs: [{ x: 300, y: 400, h: 0 }, { x: 500, y: 400, h: 0 }] });
+  sim.fire(0);
+  let result = null;
+  run(sim, 3, (sm, a) => {
+    result ??= a.find((m) => m.t === "result") ?? null;
+  });
+  assert.ok(result);
+  assert.equal(result.winner, 0);
+  assert.equal(sim.phase, "over");
+  assert.deepEqual(sim.scores, [1, 0]);
+  assert.equal(sim.debug.subs[1].hp, 0);
+  assert.equal(result.truth.torpedoes.length, 1);
+  assert.ok(result.truth.torpedoes[0].path.length >= 2);
+});
+
+test("24. a torpedo detonating within TORP_ARM_DIST of its launcher kills nobody", () => {
+  const sim = placed({ subs: [{ x: 300, y: 400, h: 0 }, { x: 300 + cfg.SUB_RADIUS + 20, y: 400, h: 0 }] });
+  sim.fire(0);
+  run(sim, 1);
+  assert.equal(sim.debug.torpedoes.length, 0, "torpedo gone");
+  assert.equal(sim.debug.subs[1].hp, 1);
+  assert.equal(sim.phase, "play");
+});
+
+test("25. rocks and fish stop torpedoes and protect the enemy behind them", () => {
+  const rock = placed({
+    subs: [{ x: 300, y: 400, h: 0 }, { x: 500, y: 400, h: 0 }],
+    rocks: [{ x: 420, y: 400, r: 20 }],
+  });
+  rock.fire(0);
+  run(rock, 3);
+  assert.equal(rock.debug.torpedoes.length, 0);
+  assert.equal(rock.debug.subs[1].hp, 1);
+  assert.equal(rock.phase, "play");
+
+  const fish = placed({ subs: [{ x: 300, y: 400, h: 0 }, { x: 500, y: 400, h: 0 }], fish: [{ x: 420, y: 400 }] });
+  fish.fire(0);
+  run(fish, 3);
+  assert.equal(fish.debug.torpedoes.length, 0);
+  assert.equal(fish.debug.registry.ofKind("fish").length, 0, "the fish is destroyed");
+  assert.equal(fish.debug.subs[1].hp, 1);
+  assert.equal(fish.phase, "play");
+});
+
+test("26. fire before TORP_COOLDOWN is ignored", () => {
+  const sim = placed({ subs: [{ x: 300, y: 400, h: Math.PI / 2 }, far] });
+  assert.equal(sim.fire(0), true);
+  assert.equal(sim.fire(0), false);
+  run(sim, cfg.TORP_COOLDOWN - 1);
+  assert.equal(sim.fire(0), false);
+  run(sim, 1);
+  assert.equal(sim.fire(0), true);
+});
+
+test("27. the enemy hears the launch after d/C, then torpedo noise every ~100 ms", () => {
+  const sim = placed({ subs: [{ x: 300, y: 400, h: 0 }, { x: 700, y: 400, h: Math.PI }] });
+  const t0 = sim.time;
+  sim.fire(0);
+  const rec = run(sim, 4);
+  const launch = heardOf(rec[1], "launch");
+  assert.equal(launch.length, 1);
+  approx(launch[0].time - t0, (400 - cfg.SUB_RADIUS) / cfg.C, DT + 1e-9);
+  approx(wrapAngle(launch[0].bearing - Math.PI), 0, 1e-6, "launch bearing");
+  assert.equal(heardOf(rec[0], "launch").length, 0);
+
+  const noise = heardOf(rec[1], "torpedo");
+  assert.ok(noise.length >= 20, `got ${noise.length} torpedo sounds`);
+  const gaps = noise.slice(1).map((n, k) => n.time - noise[k].time);
+  const mean = gaps.reduce((a, b) => a + b, 0) / gaps.length;
+  // Emitted every TORP_NOISE_INTERVAL; a source closing head-on at TORP_SPEED
+  // compresses the arrival gaps by (1 - v/C), so ~70 ms here (~100 ms when not closing).
+  approx(mean, cfg.TORP_NOISE_INTERVAL * (1 - cfg.TORP_SPEED / cfg.C), DT / 2, "cadence");
+  // Head-on at 120: pitch C / (C - 120) = 1.43, and it gets louder as it closes.
+  for (const n of noise) approx(n.pitch, cfg.C / (cfg.C - cfg.TORP_SPEED), 1e-6);
+  assert.ok(noise.at(-1).strength > noise[0].strength);
+
+  // A straight-line torpedo that will pass by is heard above 1 while closing,
+  // then drops toward 1 as it draws level (straight lines cannot rise in pitch
+  // unless the listener moves; see the report in server/README.md).
+  const across = placed({ subs: [{ x: 300, y: 100, h: Math.PI / 2 }, { x: 900, y: 700, h: 0 }] });
+  across.fire(0);
+  const n2 = heardOf(run(across, 6)[1], "torpedo");
+  assert.ok(n2.length > 10);
+  assert.ok(n2[0].pitch > 1.2 && n2.at(-1).pitch < n2[0].pitch);
+});
