@@ -606,6 +606,7 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
         if (!c.on && c.offSince !== null && time - c.offSince >= cfg.DISCONNECT_FORFEIT - EPS) {
           if (!conn[1 - i].on) {
             resetMatch();
+            setupRound();
             setPhase("wait");
           } else forfeit(i);
           return;
@@ -621,7 +622,10 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
         if (round.matchOver) {
           resetMatch();
           if (conn[0].on && conn[1].on) startCountdown();
-          else setPhase("wait");
+          else {
+            setupRound();
+            setPhase("wait");
+          }
         } else {
           round.n++;
           startCountdown();
@@ -661,6 +665,9 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
       round: roundInfo(),
     };
   }
+
+  // Round 1's map exists from the start, so the waiting room already has spawns.
+  setupRound();
 
   const sim = {
     get time() {
