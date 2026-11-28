@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SONAR audio test</title>
+  <style>
+    :root {
+      --bg: #05080c;
+      --panel: #0d141c;
+      --line: #1f2c3a;
+      --text: #cfe3f2;
+      --muted: #7a92a6;
+      --accent: #4fd1c5;
+      --warn: #f6ad55;
+      --bad: #fc8181;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      background: var(--bg);
+      color: var(--text);
+      font: 15px/1.45 system-ui, sans-serif;
+    }
+    h1 { font-size: 20px; margin: 0 0 4px; }
+    h2 { font-size: 16px; margin: 0 0 12px; color: var(--accent); }
+    p { margin: 0 0 12px; color: var(--muted); }
+    main { max-width: 960px; margin: 0 auto; display: grid; gap: 16px; }
+    section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
+    button {
+      background: #13202c;
+      color: var(--text);
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 8px 12px;
+      font: inherit;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--accent); }
+    button:disabled { opacity: 0.4; cursor: default; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+    .sliders { display: grid; grid-template-columns: max-content 1fr 5em; gap: 6px 12px; align-items: center; margin-bottom: 12px; }
+    .sliders output { font-variant-numeric: tabular-nums; color: var(--muted); }
+    input[type="range"] { width: 100%; }
+    #dive { font-size: 18px; padding: 14px 24px; border-color: var(--accent); }
+    #stats { font: 13px ui-monospace, monospace; color: var(--muted); }
+    #results { font: 14px ui-monospace, monospace; white-space: pre-wrap; margin: 0; }
+    .locked { opacity: 0.35; pointer-events: none; }
+
+    /* Blind test: covers the page so the tester has nothing but their ears. */
+    #blind {
+      position: fixed;
+      inset: 0;
+      background: #000;
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 16px;
+      padding: 16px;
+      text-align: center;
+    }
+    #blind.open { display: flex; }
+    #blind-title { font-size: 24px; color: var(--accent); }
+    #blind-prompt { font-size: 18px; max-width: 40em; }
+    #blind-keys { color: var(--muted); }
+    #blind-progress { color: var(--muted); font-variant-numeric: tabular-nums; }
+    #blind-flash { min-height: 1.5em; color: var(--warn); }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>SONAR audio test</h1>
+      <p>Part C harness. Headphones on. Nothing makes a sound until you dive.</p>
+      <button id="dive">Click to dive</button>
+    </header>
+
+    <section id="manual" class="locked">
+      <h2>Manual sounds</h2>
+      <div class="sliders">
+        <label for="bearing">Bearing (absolute)</label>
+        <input id="bearing" type="range" min="-180" max="180" step="1" value="90">
+        <output for="bearing" id="bearing-out"></output>
+
+        <label for="strength">Strength</label>
+        <input id="strength" type="range" min="0" max="1" step="0.01" value="0.4">
+        <output for="strength" id="strength-out"></output>
+
+        <label for="pitch">Pitch (Doppler)</label>
+        <input id="pitch" type="range" min="0.6" max="1.6" step="0.01" value="1">
+        <output for="pitch" id="pitch-out"></output>
+
+        <label for="heading">Your heading (A / D)</label>
+        <input id="heading" type="range" min="-180" max="180" step="1" value="0">
+        <output for="heading" id="heading-out"></output>
+      </div>
+      <p>Bearing 0 is east (+x), 90 is south (+y, screen down). With heading 0 a bearing of +90 is on your right.
+        Turn with A / D while a sound rings: it should stay put in the world and move across your ears.</p>
+      <div class="row">
+        <button data-play="ownPing">Own ping</button>
+        <button data-play="echo">Echo</button>
+        <button data-play="enemyPing">Enemy ping</button>
+        <button data-play="launch">Launch</button>
+        <button data-play="collision">Collision</button>
+      </div>
+      <div class="row">
+        <button data-play="torpedoApproach">Torpedo approach (fixture)</button>
+        <button data-play="torpedoPassBy">Torpedo pass-by</button>
+        <button data-play="burst">Burst of 120 echoes</button>
+        <button id="mute" aria-pressed="false">Mute</button>
+      </div>
+      <div id="stats"></div>
+    </section>
+
+    <section id="blind-panel" class="locked">
+      <h2>Blind test</h2>
+      <p>For someone who did not write the audio. The screen goes black and you answer with the keys shown.
+        R replays the sound, Escape stops. Each test is 20 trials.</p>
+      <div class="row" id="blind-buttons"></div>
+      <pre id="results">No results yet.</pre>
+    </section>
+  </main>
+
+  <div id="blind" role="dialog" aria-modal="true" aria-labelledby="blind-title">
+    <div id="blind-title"></div>
+    <div id="blind-prompt"></div>
+    <div id="blind-keys"></div>
+    <div id="blind-flash" aria-live="polite"></div>
+    <div id="blind-progress"></div>
+  </div>
+
+  <script type="module" src="./c-audio-test.js"></script>
+</body>
+</html>
