@@ -59,13 +59,32 @@ export function projectAll(items, you, cfg) {
  * using the locally held input. The server stays authoritative: every new
  * state message replaces the prediction.
  */
-export function predictYou(you, input, dt, cfg, maxDt = 0.1) {
+export function predictYou(you, input, dt, cfg, maxDt = 0.1, bounds = null) {
   const t = clamp(dt, 0, maxDt);
   const turn = input?.turn ?? 0;
   const thrust = input?.thrust ?? 0;
   const h = wrapAngle(you.h + turn * cfg.SUB_TURN_RATE * t);
-  const speed = clamp(you.speed + thrust * cfg.SUB_ACCEL * t, -cfg.SUB_MAX_REVERSE, cfg.SUB_MAX_SPEED);
+  let speed;
+  if (thrust !== 0 || !(cfg.SUB_DRAG > 0)) {
+    speed = clamp(you.speed + thrust * cfg.SUB_ACCEL * t, -cfg.SUB_MAX_REVERSE, cfg.SUB_MAX_SPEED);
+  } else {
+    // Released: coasts to a stop (the server does the same).
+    const dv = cfg.SUB_DRAG * t;
+    speed = Math.abs(you.speed) <= dv ? 0 : you.speed - Math.sign(you.speed) * dv;
+  }
   const hm = you.h + (turn * cfg.SUB_TURN_RATE * t) / 2;
   const vm = (you.speed + speed) / 2;
-  return { ...you, h, speed, x: you.x + Math.cos(hm) * vm * t, y: you.y + Math.sin(hm) * vm * t };
+  let x = you.x + Math.cos(hm) * vm * t;
+  let y = you.y + Math.sin(hm) * vm * t;
+  // Never predict past the arena edge: the server stops the sub there, so the
+  // view would otherwise drift out and snap back (the old border stutter).
+  if (bounds) {
+    const r = cfg.SUB_RADIUS ?? 0;
+    const cx = clamp(x, bounds.x0 + r, bounds.x1 - r);
+    const cy = clamp(y, bounds.y0 + r, bounds.y1 - r);
+    if (cx !== x || cy !== y) speed = 0;
+    x = cx;
+    y = cy;
+  }
+  return { ...you, h, speed, x, y };
 }

@@ -1,7 +1,8 @@
 // Browser entry point. Wires the WebSocket, keyboard and animation loop into the
-// DOM-free client core (lib/client.js). All game logic lives in pure modules.
+// DOM-free client core (lib/client.js). All game logic lives in pure modules; this
+// file only connects them to the 3D view, the HTML HUD, the replay and settings.
 
-import { CONFIG } from "../shared/config.js";
+import { CONFIG, withOverrides } from "../shared/config.js";
 import { wsUrl, parseConnectQuery } from "../shared/protocol.js";
 import { missingAudioExports } from "../shared/audio-api.js";
 import { createClient, silentAudio } from "./lib/client.js";
@@ -10,9 +11,11 @@ import { predictYou } from "./lib/view-math.js";
 import { overlayFor } from "./state.js";
 import { createNet } from "./net.js";
 import { createView } from "./view.js";
-import { drawHud } from "./hud.js";
+import { createHud, hudModel } from "./hud.js";
+import { drawOverlay } from "./overlay.js";
 import { minimapFromState, minimapSize, drawMinimap } from "./minimap.js";
-import { drawReveal } from "./reveal.js";
+import { createReveal } from "./reveal.js";
+import { createSettings } from "./settings.js";
 
 const params = new URLSearchParams(location.search);
 const { room, role } = parseConnectQuery(location.search);
@@ -22,7 +25,10 @@ if (isSpectator) location.replace(`spectate.html?room=${encodeURIComponent(room)
 const debug = params.get("debug") === "1";
 
 const canvas = document.getElementById("view");
-const ctx = canvas.getContext("2d");
+const overlayCanvas = document.getElementById("overlay");
+const octx = overlayCanvas.getContext("2d");
+const miniCanvas = document.getElementById("minimap");
+const mctx = miniCanvas.getContext("2d");
 const diveBtn = document.getElementById("dive");
 const intro = document.getElementById("intro");
 const muteBtn = document.getElementById("mute");
@@ -31,6 +37,23 @@ const statusEl = document.getElementById("status");
 const nowS = () => performance.now() / 1000;
 let net = null;
 const client = createClient({ audio: silentAudio(), send: (m) => net?.send(m) });
+
+// The room's live config (settings panel). Every state message may carry overrides.
+let liveCfg = CONFIG;
+let liveCfgKey = "{}";
+function applyRoomConfig(overrides) {
+  const key = JSON.stringify(overrides ?? {});
+  if (key === liveCfgKey) return;
+  liveCfgKey = key;
+  try {
+    liveCfg = withOverrides(overrides ?? {}, CONFIG);
+  } catch (err) {
+    console.warn("ignoring bad room config", err);
+    return;
+  }
+  client.audio.setConfig?.(liveCfg);
+  settings.refresh(liveCfg);
+}
 
 // Part C's audio module. Until it exists (or if it fails to load) the game runs silent.
 const audioReady = import("./audio.js")
@@ -51,6 +74,7 @@ if (!isSpectator) net = createNet({
   url: wsUrl(location.host, room, "player", location.protocol === "https:"),
   onMessage: (msg) => {
     msgCount++;
+    if (msg.config) applyRoomConfig(msg.config);
     client.onMessage(msg, nowS());
   },
   onStatus: (s) => {
@@ -58,6 +82,9 @@ if (!isSpectator) net = createNet({
     if (s !== "open") client.onDisconnect();
   },
 });
+
+const settings = createSettings({ room, getConfig: () => liveCfg, onOpenChange: (open) => !open && canvas.focus() });
+settings.refresh(liveCfg);
 
 // "Click to dive": browsers only allow audio after a user gesture.
 diveBtn.addEventListener("click", async () => {
@@ -68,6 +95,7 @@ diveBtn.addEventListener("click", async () => {
   } catch (err) {
     console.warn("initAudio failed", err);
   }
+  audio.setConfig?.(liveCfg);
   client.setAudio(audio);
   intro.hidden = true;
   muteBtn.hidden = false;
@@ -83,7 +111,7 @@ muteBtn.addEventListener("click", () => {
 });
 
 addEventListener("keydown", (e) => {
-  if (!GAME_KEYS.has(e.code)) return;
+  if (!GAME_KEYS.has(e.code) || settings.open) return;
   e.preventDefault();
   client.onKeyDown(e.code, nowS(), e.repeat);
 });
@@ -94,43 +122,68 @@ addEventListener("keyup", (e) => {
 });
 addEventListener("blur", () => client.onBlur(nowS()));
 
-// CSS-pixel canvas: HUD sizes stay readable and the view stays inside its 6 ms budget.
+const view = createView(canvas, CONFIG);
+const hud = createHud(document.getElementById("hud"));
+const reveal = createReveal(document.getElementById("reveal"), { cfg: CONFIG });
+
+// Every canvas follows the window, including resizes after loading.
+let size = { W: 0, H: 0, dpr: 0 };
 function resize() {
-  canvas.width = innerWidth;
-  canvas.height = innerHeight;
+  const W = innerWidth;
+  const H = innerHeight;
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  if (W === size.W && H === size.H && dpr === size.dpr) return;
+  size = { W, H, dpr };
+  view.resize(W, H);
+  overlayCanvas.width = Math.round(W * dpr);
+  overlayCanvas.height = Math.round(H * dpr);
+  const m = minimapSize(H, CONFIG);
+  miniCanvas.style.width = `${m.w}px`;
+  miniCanvas.style.height = `${m.h}px`;
+  miniCanvas.width = Math.round(m.w * dpr);
+  miniCanvas.height = Math.round(m.h * dpr);
 }
 addEventListener("resize", resize);
 resize();
 
-const view = createView(canvas, CONFIG);
 let frameMs = 0;
 let shrinkStartedAt = null;
 
 function frame() {
+  resize(); // cheap; also catches zoom / DPR changes that fire no resize event
   const now = nowS();
   client.onFrame(now);
   const state = client.state;
-  const W = canvas.width;
-  const H = canvas.height;
+  const { W, H, dpr } = size;
   const t0 = performance.now();
 
   const playing = state.round?.phase === "play";
-  const you = state.you ? (playing ? predictYou(state.you, client.input, now - state.receivedAt, CONFIG) : state.you) : null;
-  view.render(state, you, now);
+  const you = state.you
+    ? playing
+      ? predictYou(state.you, client.input, now - state.receivedAt, liveCfg, 0.1, state.round?.bounds)
+      : state.you
+    : null;
+  const stats = view.render(state, you, now, liveCfg);
+  drawOverlay(octx, { you, W, H, cfg: liveCfg, dpr });
 
+  // Minimap: only you and round.bounds go in (PLAN 6.4).
+  mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  mctx.clearRect(0, 0, miniCanvas.width, miniCanvas.height);
+  miniCanvas.hidden = !(state.you && state.round);
   if (state.you && state.round) {
-    const size = minimapSize(H);
-    // The inner edge flashes for the first few seconds after shrinking starts (PLAN 6.4).
     if (state.round.shrink > 0) shrinkStartedAt ??= now;
     else shrinkStartedAt = null;
     const shrinkFlash = shrinkStartedAt !== null && now - shrinkStartedAt < 3 && Math.floor(now * 3) % 2 === 0;
-    // Only you and round.bounds go in (PLAN 6.4).
-    drawMinimap(ctx, minimapFromState({ you: you ?? state.you, round: { bounds: state.round.bounds } }, size), 28, 46, { flash: shrinkFlash });
+    const m = minimapSize(H, CONFIG);
+    drawMinimap(mctx, minimapFromState({ you: you ?? state.you, round: { bounds: state.round.bounds } }, m), 0, 0, { flash: shrinkFlash });
   }
 
-  const overlay = overlayFor(state, now);
-  drawHud(ctx, { state, overlay, W, H, now });
-  if (overlay.reveal) drawReveal(ctx, { result: state.result, myIndex: state.myIndex, overlayText: overlay.text, W, H });
+  const overlay = overlayFor(state, now, liveCfg);
+  hud.update(hudModel(state, overlay, you, stats.nearestEdge ?? Infinity, now, liveCfg));
+  if (overlay.reveal && state.result) {
+    reveal.show(state.result, { myIndex: state.myIndex, title: overlay.text });
+    reveal.frame(now);
+  } else if (reveal.visible) reveal.hide();
 
   frameMs = frameMs * 0.95 + (performance.now() - t0) * 0.05;
   if (now - lastRateAt >= 1) {
@@ -139,14 +192,14 @@ function frame() {
     lastRateAt = now;
   }
   if (debug) {
-    ctx.fillStyle = "rgba(255, 255, 160, 0.9)";
-    ctx.font = "12px monospace";
-    ctx.textAlign = "left";
-    ctx.textBaseline = "bottom";
-    ctx.fillText(
-      `frame ${frameMs.toFixed(2)} ms  view ${view.stats.ms.toFixed(2)} ms  items ${view.stats.items}  snow ${view.stats.snow}  msgs ${msgRate.toFixed(0)}/s`,
-      28,
-      H - 20,
+    octx.fillStyle = "rgba(255, 255, 160, 0.9)";
+    octx.font = "12px monospace";
+    octx.textAlign = "left";
+    octx.textBaseline = "bottom";
+    octx.fillText(
+      `frame ${frameMs.toFixed(2)} ms  view ${stats.ms.toFixed(2)} ms  items ${stats.items}  msgs ${msgRate.toFixed(0)}/s  C ${liveCfg.C}`,
+      12,
+      H - 8,
     );
   }
   requestAnimationFrame(frame);

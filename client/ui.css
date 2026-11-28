@@ -1,0 +1,154 @@
+/* SONAR UI: one look for the player page, the spectator page and the replay.
+   Sizes use clamp() against the viewport, so every screen scales with the window. */
+
+:root {
+  --bg: #01070b;
+  --glass: rgba(4, 20, 28, 0.62);
+  --glass-strong: rgba(3, 16, 24, 0.9);
+  --line: rgba(120, 205, 230, 0.28);
+  --text: #d6eef6;
+  --muted: #8db3c0;
+  --accent: #7fdcff;
+  --p0: #78e6ff;
+  --p1: #ff966e;
+  --ok: #8ff0b8;
+  --warn: #ffb066;
+  --bad: #ff7a6a;
+  --font: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fs: clamp(11px, 0.55vw + 0.6vh + 4px, 17px);
+  --gap: clamp(8px, 1.6vmin, 22px);
+  --radius: 8px;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font: var(--fs) / 1.4 var(--font); }
+canvas.fill { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; outline: none; }
+[hidden] { display: none !important; }
+
+.panel {
+  background: var(--glass);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+button {
+  font: inherit; color: var(--text); background: rgba(10, 40, 52, 0.75);
+  border: 1px solid var(--line); border-radius: 6px; padding: 0.4em 0.8em; cursor: pointer;
+}
+button:hover { border-color: var(--accent); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* --- HUD ------------------------------------------------------------------- */
+.hud { position: fixed; inset: 0; pointer-events: none; }
+.hud-tr { position: absolute; top: var(--gap); right: var(--gap); padding: 0.5em 0.8em; text-align: right; max-width: 46vw; }
+.hud-round { font-size: 0.95em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hud-timer { font-size: 1.7em; letter-spacing: 0.05em; }
+.hud-warnings { color: var(--warn); font-size: 0.85em; min-height: 1.2em; }
+.hud-warnings.dim { opacity: 0.55; }
+
+.hud-bl { position: absolute; left: var(--gap); bottom: var(--gap); display: grid; gap: 0.5em; width: clamp(130px, 22vw, 280px); }
+.bar {
+  position: relative; height: 1.9em; border-radius: 6px; overflow: hidden;
+  background: rgba(0, 0, 0, 0.55); border: 1px solid var(--line); container-type: inline-size;
+}
+.bar-fill { position: absolute; inset: 0; transform-origin: left; background: rgba(120, 140, 150, 0.6); }
+.bar-ping.ready .bar-fill { background: rgba(90, 210, 240, 0.75); }
+.bar-torp.ready .bar-fill { background: rgba(240, 120, 90, 0.75); }
+.bar-label { position: absolute; inset: 0; display: flex; align-items: center; padding: 0 0.6em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 2px #000; }
+.bar-label.short { display: none; }
+@container (max-width: 170px) {
+  .bar-label.long { display: none; }
+  .bar-label.short { display: flex; }
+}
+
+.hud-br { position: absolute; right: var(--gap); bottom: var(--gap); padding: 0.6em; display: flex; align-items: center; gap: 0.6em; }
+.gauge { position: relative; width: 0.9em; height: clamp(70px, 16vh, 150px); background: rgba(0, 0, 0, 0.55); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+.gauge-fwd, .gauge-rev { position: absolute; left: 0; right: 0; }
+.gauge-fwd { bottom: 28.6%; height: 71.4%; transform-origin: bottom; background: rgba(120, 230, 160, 0.85); }
+.gauge-rev { top: 71.4%; height: 28.6%; transform-origin: top; background: rgba(240, 190, 90, 0.9); }
+.gauge-zero { position: absolute; left: -2px; right: -2px; top: 71.4%; border-top: 1px solid var(--text); opacity: 0.6; }
+.gauge-value { white-space: nowrap; min-width: 5.5ch; }
+.hud-br.reverse .gauge-value { color: var(--warn); }
+
+.hud-banner { position: absolute; left: 50%; top: 38%; transform: translate(-50%, -50%); text-align: center; opacity: 0; transition: opacity 0.2s; max-width: 90vw; }
+.hud-banner.on { opacity: 1; }
+.hud-banner.countdown { font-size: clamp(60px, 18vmin, 160px); font-weight: 700; color: rgba(200, 240, 255, 0.9); }
+.hud-banner.wait, .hud-banner.connecting, .hud-banner.sunk { font-size: 1.8em; padding: 0.4em 1.2em; background: var(--glass); border: 1px solid var(--line); border-radius: var(--radius); }
+.hud-banner.sunk { color: var(--bad); }
+
+.hud-edge {
+  position: absolute; left: 50%; bottom: calc(var(--gap) * 4 + 4em); transform: translateX(-50%);
+  padding: 0.35em 1em; border-radius: 999px; color: #1b0b00; background: var(--warn); font-weight: 700;
+  letter-spacing: 0.1em; opacity: 0; transition: opacity 0.25s; white-space: nowrap;
+}
+.hud-edge.on { opacity: 0.95; }
+
+#minimap { position: fixed; top: var(--gap); left: var(--gap); border-radius: 6px; pointer-events: none; }
+
+/* --- Gear and settings ------------------------------------------------------- */
+.gear { position: fixed; z-index: 20; top: var(--gap); left: 50%; transform: translateX(-50%) translateY(calc(28px * 1.6 + 6px)); font-size: 1.1em; padding: 0.2em 0.55em; }
+.page-spectate .gear { left: auto; right: var(--gap); top: var(--gap); transform: none; }
+.gear.on { border-color: var(--accent); color: var(--accent); }
+.settings {
+  position: fixed; z-index: 30; top: var(--gap); right: var(--gap); bottom: var(--gap);
+  width: min(380px, calc(100vw - 2 * var(--gap))); overflow: auto; padding: 0.9em 1.1em; background: var(--glass-strong);
+}
+.settings header { display: flex; align-items: center; justify-content: space-between; }
+.settings h2 { margin: 0; font-size: 1.2em; color: var(--accent); }
+.settings h3 { margin: 1.1em 0 0.4em; font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.12em; color: var(--muted); }
+.settings .note { color: var(--muted); font-size: 0.85em; margin: 0.4em 0 0; }
+.setting { display: grid; grid-template-columns: 1fr auto; gap: 0.15em 0.8em; align-items: center; margin: 0.55em 0; }
+.setting .name { grid-column: 1; }
+.setting output { grid-column: 2; color: var(--accent); font-variant-numeric: tabular-nums; }
+.setting input { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); }
+.setting .hint { grid-column: 1 / -1; color: var(--muted); font-size: 0.8em; }
+.settings footer { margin-top: 1.2em; display: flex; gap: 0.8em; align-items: center; }
+.settings .status { color: var(--muted); font-size: 0.85em; }
+
+/* --- Replay review -------------------------------------------------------------- */
+.reveal {
+  position: fixed; inset: 0; z-index: 10; display: grid; grid-template-rows: auto 1fr auto;
+  gap: calc(var(--gap) * 0.6); padding: var(--gap); background: rgba(0, 6, 10, 0.88);
+}
+.reveal header { text-align: center; }
+.reveal h2 { margin: 0; font-size: clamp(20px, 3.6vmin, 36px); }
+.reveal .sub { margin: 0.2em 0 0; color: var(--muted); }
+.reveal .speed { color: var(--accent); }
+.reveal .stage { position: relative; min-height: 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.reveal canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.reveal footer { display: flex; gap: 0.8em; align-items: center; justify-content: center; }
+.reveal .scrub { flex: 1; max-width: 640px; accent-color: var(--accent); }
+.reveal .clock { font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+
+.labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.tag { position: absolute; left: 0; top: 0; font-weight: 700; text-shadow: 0 1px 3px #000, 0 0 8px #000; white-space: nowrap; }
+
+/* --- Intro ------------------------------------------------------------------------- */
+#intro {
+  position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 1.1em; padding: var(--gap); text-align: center;
+  background: radial-gradient(ellipse at center, rgba(0, 34, 46, 0.8), rgba(0, 0, 0, 0.96));
+}
+#intro h1 { margin: 0; font-size: clamp(32px, 9vmin, 72px); letter-spacing: 0.4em; font-weight: 600; padding-left: 0.4em; }
+#intro p { margin: 0; max-width: 36em; color: var(--muted); }
+#intro kbd { border: 1px solid var(--line); border-radius: 4px; padding: 0 0.35em; color: var(--text); }
+#dive { font-size: 1.3em; padding: 0.6em 2em; color: #001218; background: var(--accent); border: 0; letter-spacing: 0.1em; }
+#dive:disabled { opacity: 0.6; cursor: wait; }
+#mute { position: fixed; z-index: 20; right: var(--gap); bottom: calc(var(--gap) * 2 + clamp(70px, 16vh, 150px) + 1.5em); font-size: 0.85em; }
+#status { position: fixed; z-index: 25; left: 50%; top: calc(var(--gap) * 5); transform: translateX(-50%); color: var(--warn); }
+
+/* --- Spectator header ----------------------------------------------------------------- */
+.spec-head {
+  position: fixed; z-index: 5; top: var(--gap); left: var(--gap); right: calc(var(--gap) * 2 + 3em);
+  display: flex; flex-wrap: wrap; gap: 0.3em 1.4em; align-items: baseline; padding: 0.5em 0.9em; pointer-events: none;
+}
+.spec-head .score { font-size: 1.25em; white-space: nowrap; }
+.spec-head .score .p0 { color: var(--p0); }
+.spec-head .score .p1 { color: var(--p1); }
+.spec-head .phase { color: var(--accent); white-space: nowrap; }
+.spec-head .legend { color: var(--muted); font-size: 0.85em; flex-basis: 100%; }
+.spec-head .legend i { font-style: normal; white-space: nowrap; margin-right: 1.2em; }
+.spec-help { position: fixed; z-index: 5; left: var(--gap); bottom: var(--gap); color: var(--muted); font-size: 0.8em; pointer-events: none; }

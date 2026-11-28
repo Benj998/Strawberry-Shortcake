@@ -4,14 +4,25 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>SONAR spectator</title>
-    <style>
-      html, body { margin: 0; height: 100%; background: #02070a; overflow: hidden; }
-      canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
-      #status { position: fixed; left: 16px; bottom: 12px; font: 13px ui-monospace, Menlo, Consolas, monospace; color: #ffb070; }
-    </style>
+    <link rel="stylesheet" href="ui.css" />
+    <script type="importmap">
+      { "imports": { "three": "./vendor/three.module.min.js" } }
+    </script>
   </head>
-  <body>
-    <canvas id="map"></canvas>
+  <body class="page-spectate">
+    <canvas id="map" class="fill"></canvas>
+    <div id="labels" class="labels"></div>
+    <div class="spec-head panel">
+      <span class="score"></span>
+      <span class="phase"></span>
+      <span class="legend">
+        <i>◯ ping spreading at the speed of sound</i>
+        <i>◌ reflection off a sub</i>
+        <i>- - where an echo said the enemy was → where it really is</i>
+      </span>
+    </div>
+    <div class="spec-help">drag to orbit · scroll to zoom · right-drag to pan · double-click to reset</div>
+    <div id="reveal"></div>
     <div id="status"></div>
     <script type="module" src="spectate.js"></script>
   </body>

@@ -625,6 +625,7 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
       replay: replay && {
         ...replay,
         duration: r1(time - round.playStart),
+        C: cfg.C, // ring speed during this round
         arena: { w: cfg.ARENA_W, h: cfg.ARENA_H },
         rocks: rocks.map((r) => ({ id: r.id, kind: r.kind, x: r1(r.x), y: r1(r.y), r: r1(r.r) })),
       },

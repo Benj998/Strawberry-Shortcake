@@ -1,6 +1,6 @@
-// HUD overlay (PLAN 6.3): cooldown bars, speed gauge (with reverse), score,
-// round timer, shrink warning and round overlays. The two pure helpers at the
-// top are unit tested; drawHud only draws.
+// HUD (PLAN 6.3) as an HTML/CSS overlay so it scales with the window and text never
+// overflows: cooldown bars, speed gauge (with reverse), score, round timer, shrink and
+// edge warnings, round banners. The pure helpers at the top are unit tested.
 
 import { CONFIG } from "../shared/config.js";
 import { clamp } from "../shared/math.js";
@@ -30,101 +30,119 @@ export function isShrinking(round, cfg = CONFIG) {
   return round.shrink > 0 || (b && (b.x1 - b.x0 < cfg.ARENA_W - 1e-6 || b.y1 - b.y0 < cfg.ARENA_H - 1e-6));
 }
 
-const FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-
-function bar(ctx, x, y, w, h, readyFrac, label, color) {
-  ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
-  ctx.fillRect(x, y, w, h);
-  ctx.fillStyle = readyFrac >= 1 ? color : "rgba(120, 140, 150, 0.8)";
-  ctx.fillRect(x, y, w * readyFrac, h);
-  ctx.strokeStyle = "rgba(160, 220, 235, 0.5)";
-  ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
-  ctx.fillStyle = "rgba(200, 235, 245, 0.9)";
-  ctx.font = `12px ${FONT}`;
-  ctx.textBaseline = "middle";
-  ctx.textAlign = "left";
-  ctx.fillText(label, x + 6, y + h / 2 + 1);
-}
+/** Within this distance of the arena edge the HUD warns you. */
+export const EDGE_WARN = 60;
 
 /**
- * Draws the HUD. `view` = {state, overlay, W, H, now, cfg, mutedLabel}.
- * Leaves the top-left free for the minimap.
+ * Text for a cooldown bar: {long, short, ready}. The CSS shows `short` when the
+ * bar is too narrow for `long`, so labels never spill out of their boxes.
  */
-export function drawHud(ctx, { state, overlay, W, H, now = 0, cfg = CONFIG }) {
-  const you = state.you;
+export function cooldownLabel(name, key, remaining) {
+  const ready = !(remaining > 0);
+  return ready
+    ? { long: `${name} ready [${key}]`, short: `${name} ✓`, ready }
+    : { long: `${name} ${remaining.toFixed(1)}s`, short: `${remaining.toFixed(1)}s`, ready };
+}
+
+/** Everything the HUD shows, from state alone (pure, tested). */
+export function hudModel(state, overlay, you, nearestEdge, now = 0, cfg = CONFIG) {
   const round = state.round;
-  ctx.save();
-
+  const out = { visible: !!you, bars: [], speed: null, score: null, timer: null, warnings: [], banner: null };
   if (you) {
-    // Cooldowns, bottom-left.
-    const bw = Math.min(220, W * 0.2);
-    const x = 28;
-    const y = H - 92;
-    const ping = 1 - cooldownFraction(you.cdPing, cfg.PING_COOLDOWN);
-    const torp = 1 - cooldownFraction(you.cdTorp, cfg.TORP_COOLDOWN);
-    bar(ctx, x, y, bw, 20, ping, ping >= 1 ? "PING  ready  [Space]" : `PING  ${you.cdPing.toFixed(1)}s`, "rgba(90, 210, 240, 0.85)");
-    bar(ctx, x, y + 28, bw, 20, torp, torp >= 1 ? "TORPEDO  ready  [F]" : `TORPEDO  ${you.cdTorp.toFixed(1)}s`, "rgba(240, 120, 90, 0.85)");
-
-    // Speed gauge, bottom-right: vertical, 0 in the middle third, reverse below.
-    const g = speedGauge(you.speed, cfg);
-    const gx = W - 58;
-    const gh = 120;
-    const gy = H - 40 - gh;
-    const zero = gy + gh * (cfg.SUB_MAX_SPEED / (cfg.SUB_MAX_SPEED + cfg.SUB_MAX_REVERSE));
-    ctx.fillStyle = "rgba(0, 0, 0, 0.55)";
-    ctx.fillRect(gx, gy, 18, gh);
-    ctx.fillStyle = g >= 0 ? "rgba(120, 230, 160, 0.85)" : "rgba(240, 190, 90, 0.9)";
-    if (g >= 0) ctx.fillRect(gx, zero - (zero - gy) * g, 18, (zero - gy) * g);
-    else ctx.fillRect(gx, zero, 18, (gy + gh - zero) * -g);
-    ctx.strokeStyle = "rgba(160, 220, 235, 0.5)";
-    ctx.strokeRect(gx + 0.5, gy + 0.5, 17, gh - 1);
-    ctx.beginPath();
-    ctx.moveTo(gx - 4, zero);
-    ctx.lineTo(gx + 22, zero);
-    ctx.stroke();
-    ctx.fillStyle = "rgba(200, 235, 245, 0.9)";
-    ctx.font = `12px ${FONT}`;
-    ctx.textAlign = "right";
-    ctx.textBaseline = "middle";
-    ctx.fillText(you.speed < 0 ? "REV" : "FWD", gx - 8, gy + 8);
-    ctx.fillText(`${Math.round(you.speed)}`, gx - 8, zero);
+    out.bars = [
+      { id: "ping", fill: 1 - cooldownFraction(you.cdPing, cfg.PING_COOLDOWN), ...cooldownLabel("PING", "Space", you.cdPing) },
+      { id: "torp", fill: 1 - cooldownFraction(you.cdTorp, cfg.TORP_COOLDOWN), ...cooldownLabel("TORPEDO", "F", you.cdTorp) },
+    ];
+    out.speed = { gauge: speedGauge(you.speed, cfg), value: Math.round(you.speed), reverse: you.speed < 0 };
   }
-
   if (round) {
-    // Score and timer, top-right.
-    const [a, b] = round.scores;
     const mine = state.myIndex;
-    const score = mine === null ? `${a} – ${b}` : `YOU ${round.scores[mine]} – ${round.scores[1 - mine]} THEM`;
-    ctx.fillStyle = "rgba(200, 235, 245, 0.92)";
-    ctx.textAlign = "right";
-    ctx.textBaseline = "top";
-    ctx.font = `15px ${FONT}`;
-    ctx.fillText(`ROUND ${round.n}   ${score}`, W - 28, 46);
-    ctx.font = `22px ${FONT}`;
-    ctx.fillText(formatTime(round.timeLeft), W - 28, 68);
-    if (isShrinking(round, cfg) && round.phase === "play") {
-      const blink = Math.floor(now * 2) % 2 === 0;
-      ctx.fillStyle = blink ? "rgba(255, 170, 80, 0.95)" : "rgba(255, 170, 80, 0.55)";
-      ctx.font = `13px ${FONT}`;
-      ctx.fillText("ARENA SHRINKING", W - 28, 98);
+    const [a, b] = round.scores;
+    out.score = mine === null || mine === undefined ? `${a} – ${b}` : `YOU ${round.scores[mine]} – ${round.scores[1 - mine]} THEM`;
+    out.round = round.n;
+    out.timer = formatTime(round.timeLeft);
+    if (round.phase === "play") {
+      if (isShrinking(round, cfg)) out.warnings.push({ id: "shrink", text: "ARENA SHRINKING", blink: Math.floor(now * 2) % 2 === 0 });
+      if (nearestEdge < EDGE_WARN) out.warnings.push({ id: "edge", text: "ARENA EDGE", blink: false });
     }
+  }
+  if (overlay?.kind && overlay.kind !== "over") out.banner = { kind: overlay.kind, text: overlay.text };
+  return out;
+}
+
+// --- DOM --------------------------------------------------------------------------
+
+function el(tag, cls, parent, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  parent?.appendChild(e);
+  return e;
+}
+
+/** Builds the HUD inside `root` and returns {update(model)}. */
+export function createHud(root) {
+  root.classList.add("hud");
+  const tr = el("div", "hud-tr panel", root);
+  const roundEl = el("div", "hud-round", tr);
+  const timerEl = el("div", "hud-timer", tr);
+  const warnEl = el("div", "hud-warnings", tr);
+
+  const bl = el("div", "hud-bl", root);
+  const bars = {};
+  for (const id of ["ping", "torp"]) {
+    const bar = el("div", `bar bar-${id}`, bl);
+    const fill = el("div", "bar-fill", bar);
+    const long = el("span", "bar-label long", bar);
+    const short = el("span", "bar-label short", bar);
+    bars[id] = { bar, fill, long, short };
   }
 
-  // Round overlays.
-  if (overlay?.kind && overlay.kind !== "over") {
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    if (overlay.kind === "countdown") {
-      ctx.font = `bold 120px ${FONT}`;
-      ctx.fillStyle = "rgba(200, 240, 255, 0.85)";
-      ctx.fillText(overlay.text, W / 2, H * 0.4);
-    } else {
-      ctx.fillStyle = "rgba(0, 0, 0, 0.5)";
-      ctx.fillRect(0, H * 0.4 - 40, W, 80);
-      ctx.font = `28px ${FONT}`;
-      ctx.fillStyle = overlay.kind === "sunk" ? "rgba(255, 120, 100, 0.95)" : "rgba(200, 240, 255, 0.9)";
-      ctx.fillText(overlay.text, W / 2, H * 0.4);
-    }
-  }
-  ctx.restore();
+  const br = el("div", "hud-br panel", root);
+  const gauge = el("div", "gauge", br);
+  const fwd = el("div", "gauge-fwd", gauge);
+  const rev = el("div", "gauge-rev", gauge);
+  el("div", "gauge-zero", gauge);
+  const speedEl = el("div", "gauge-value", br);
+
+  const banner = el("div", "hud-banner", root);
+  const edge = el("div", "hud-edge", root, "◀ ARENA EDGE ▶");
+
+  let lastBanner = "";
+  return {
+    update(m) {
+      root.hidden = !m.visible && !m.banner;
+      for (const b of m.bars) {
+        const x = bars[b.id];
+        x.fill.style.transform = `scaleX(${b.fill})`;
+        x.bar.classList.toggle("ready", b.ready);
+        x.long.textContent = b.long;
+        x.short.textContent = b.short;
+      }
+      bl.hidden = m.bars.length === 0;
+      br.hidden = !m.speed;
+      if (m.speed) {
+        const g = m.speed.gauge;
+        fwd.style.transform = `scaleY(${Math.max(0, g)})`;
+        rev.style.transform = `scaleY(${Math.max(0, -g)})`;
+        speedEl.textContent = `${m.speed.reverse ? "REV" : "FWD"} ${Math.abs(m.speed.value)}`;
+        br.classList.toggle("reverse", m.speed.reverse);
+      }
+      tr.hidden = !m.score;
+      if (m.score) {
+        roundEl.textContent = `ROUND ${m.round}   ${m.score}`;
+        timerEl.textContent = m.timer;
+      }
+      const warn = m.warnings.filter((w) => w.id !== "edge");
+      warnEl.textContent = warn.map((w) => w.text).join("  ");
+      warnEl.classList.toggle("dim", warn.some((w) => !w.blink));
+      edge.classList.toggle("on", m.warnings.some((w) => w.id === "edge"));
+      const key = m.banner ? `${m.banner.kind}:${m.banner.text}` : "";
+      if (key !== lastBanner) {
+        banner.textContent = m.banner?.text ?? "";
+        banner.className = `hud-banner ${m.banner ? `on ${m.banner.kind}` : ""}`;
+        lastBanner = key;
+      }
+    },
+  };
 }
