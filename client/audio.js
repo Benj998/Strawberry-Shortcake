@@ -238,7 +238,23 @@ function startEchoVoice(id, echo) {
 
   const nodes = spatialise(env, p.pos, p.reverbWet);
   const sources = [fundamental, harmonic];
-  playFor(sources, t, p.attackS + p.decayS, [filter, env, harmonicLevel, ...nodes], () => echoVoices.delete(id));
+  const extra = [];
+
+  // Onset tick: bright, very short, through the same panner, so the ears get a
+  // clear direction cue from an otherwise dark echo.
+  if (p.tick && p.tick.gain > 0) {
+    const noise = ctx.createBufferSource();
+    noise.buffer = noiseBuffer;
+    const hp = ctx.createBiquadFilter();
+    hp.type = "highpass";
+    hp.frequency.value = p.tick.highpassHz;
+    const tickEnv = gainNode(0);
+    envelope(tickEnv.gain, p.tick.gain, 0.001, p.tick.durS, t);
+    noise.connect(hp).connect(tickEnv).connect(nodes[0]); // nodes[0] is the panner
+    sources.push(noise);
+    extra.push(hp, tickEnv);
+  }
+  playFor(sources, t, p.attackS + p.decayS, [filter, env, harmonicLevel, ...extra, ...nodes], () => echoVoices.delete(id));
 
   echoVoices.set(id, () => {
     const now = ctx.currentTime;

@@ -16,7 +16,10 @@ import { clamp, wrapAngle, rng } from "../../shared/math.js";
 // Timbre settings that only Part C uses. Tune here, not in shared/config.js.
 export const VOICE = Object.freeze({
   loudnessExponent: 0.6, // gain = strength^0.6: weak echoes stay audible, order is kept
-  echo: { level: 0.9, harmonicGain: 0.15, reverbWet: 0.55, attackS: 0.005 },
+  // tick*: a short bright noise burst at the echo's onset. The sine body is dark
+  // (low-passed) so it sounds unlike an enemy ping, but dark sines are hard to
+  // place; the tick carries the high-frequency and onset cues the ears use for direction.
+  echo: { level: 0.9, harmonicGain: 0.15, reverbWet: 0.1, attackS: 0.005, tickGain: 0.7, tickS: 0.015, tickHighpassHz: 2500 },
   enemyPing: { level: 1.0, squareMix: 0.35, attackS: 0.002 },
   // loudnessExponent 1: the torpedo's loudness follows its distance directly (no
   // compression), so you can hear how close it is.
@@ -89,6 +92,11 @@ export function echoParams({ bearing, strength, pitch }, cfg = CONFIG) {
     reverbWet: VOICE.echo.reverbWet,
     attackS: VOICE.echo.attackS,
     decayS: cfg.ECHO_DECAY,
+    tick: {
+      gain: VOICE.echo.tickGain * loudness(s),
+      durS: VOICE.echo.tickS,
+      highpassHz: VOICE.echo.tickHighpassHz,
+    },
   };
 }
 
