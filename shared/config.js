@@ -13,7 +13,7 @@ export const CONFIG = Object.freeze({
   TICK_HZ: 30,
   ARENA_W: 1200,
   ARENA_H: 800,
-  C: 400, // speed of sound, units/s
+  C: 100, // speed of sound, units/s
 
   // --- Submarine (PLAN 5.1) ---
   SUB_MAX_SPEED: 50, // forwards
@@ -28,9 +28,9 @@ export const CONFIG = Object.freeze({
   PING_POWER: 1.0,
   ALPHA: 0.002, // absorption per unit of path
   ECHO_THRESHOLD: 0.05,
-  HEARD_THRESHOLD: 0.02,
+  HEARD_THRESHOLD: 0.04,
   // Reflectivity R per kind. A future "decoy" kind adds one entry here.
-  REFLECT: Object.freeze({ sub: 0.9, rock: 0.7, wreck: 0.7, fish: 0.4, wall: 0.7 }),
+  REFLECT: Object.freeze({ sub: 0.7, rock: 0.0, wreck: 0.0, fish: 0.0, wall: 0.0 }),
   TERRAIN_RAYS: 180, // full 360 degrees, one per 2 degrees
   DOPPLER_CLAMP: Object.freeze([0.6, 1.6]),
 
