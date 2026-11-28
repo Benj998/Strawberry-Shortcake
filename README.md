@@ -46,7 +46,7 @@ Edit only your own part's files. **Shared files change only with all three owner
 |---|---|
 | Shared (contract) | `package.json`, `shared/**`, `fixtures/**`, `tools/gen-fixtures.js`, `PARTS.md` section 1 |
 | A | `server/**`, `tools/headless-client.js` |
-| B | `client/index.html`, `client/main.js`, `client/net.js`, `client/state.js`, `client/view.js`, `client/hud.js`, `client/minimap.js`, `client/reveal.js`, `client/debug.js`, `client/spectate.*`, `client/lib/**` except `audio-map.js`, `client/test/b-*`, `client/test/view-test.html`, `tools/mock-server.js` |
+| B | `client/index.html`, `client/main.js`, `client/net.js`, `client/state.js`, `client/view.js`, `client/hud.js`, `client/minimap.js`, `client/reveal.js`, `client/debug.js`, `client/spectate.*`, `client/scene/**` (three.js 3D views), `client/overlay.js`, `client/settings.js`, `client/ui.css`, `client/vendor/**` (three.js r170, MIT), `client/lib/**` except `audio-map.js`, `client/test/b-*`, `client/test/view-test.html`, `tools/mock-server.js` |
 | C | `client/audio.js`, `client/lib/audio-map.js`, `client/test/c-*`, `client/test/audio-test.html` |
 
 `package.json` already has every script the parts need, so nobody has to edit it. If a part needs a new dependency, ask first.
