@@ -26,9 +26,9 @@ const opt = (name, dflt) => {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function connect(base, room, role) {
+function connect(base, room, role, id = null) {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`${base}/?room=${encodeURIComponent(room)}&role=${role}`);
+    const ws = new WebSocket(`${base}/?room=${encodeURIComponent(room)}&role=${role}${id ? `&id=${id}` : ""}`);
     const client = { ws, msgs: [], errors: [], closed: false };
     ws.on("message", (data) => {
       const m = JSON.parse(data.toString());
@@ -55,7 +55,7 @@ async function wireTest() {
   const room = "wire";
   try {
     const p0 = await connect(base, room, "player");
-    const p1 = await connect(base, room, "player");
+    const p1 = await connect(base, room, "player", "tab-1");
     const spec = await connect(base, room, "spectator");
     await sleep(200);
     const sim = srv.rooms.get(room).sim;
@@ -123,17 +123,14 @@ async function wireTest() {
     const got = (c, mark) => c.msgs.slice(mark).some((x) => x.m.t === "state" && x.m.config?.PING_COOLDOWN === 1.5);
     check("a settings change reaches both players", r.ok && got(p0, mark0) && got(p1, mark1));
 
-    // 5. A page refresh: the new tab connects while the old seat is still held,
-    //    then takes the seat when the old socket closes.
-    const p1b = await connect(base, room, "player");
-    await sleep(200);
-    const gotFullFirst = p1b.msgs.some((x) => x.m.t === "full");
-    p1.ws.close();
+    // 5. A page refresh: the same tab (same id) reconnects while its old socket is
+    //    still open. It takes its seat (and its sub) straight back.
+    const p1b = await connect(base, room, "player", "tab-1");
     await sleep(400);
     const mark = p1b.msgs.length;
     await sleep(300);
     const nowState = p1b.msgs.slice(mark).some((x) => x.m.t === "state");
-    check("a refreshed tab takes the freed seat", gotFullFirst && nowState && sim.isConnected(1));
+    check("a refreshed tab takes its seat back", p1.closed && nowState && sim.isConnected(1) && sim.isInMatch(1));
 
     // 6. Killing a client mid-round does not crash the room.
     p1b.ws.terminate();

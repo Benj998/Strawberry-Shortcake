@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { minimapShapes, minimapFromState, minimapSize, ARENA } from "../minimap.js";
-import { applyMessage, initialState } from "../state.js";
+import { applyMessage, initialState, ECHO_FLASH_S } from "../state.js";
 
 const SIZE = { w: 180, h: 120 }; // same 3:2 aspect as the 1200 x 800 arena
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} != ${b}`);
@@ -44,18 +44,31 @@ test("16. sub at the centre points right; at (0,0) it is at the top-left; shrink
   near(s.w / s.h, 1.5, 0.02);
 });
 
-test("17. leak check: the full state gives the same minimap as only you + bounds", () => {
+test("17. leak check: only you, the bounds and your echoes' brief flashes ever reach the minimap", () => {
   const msg = JSON.parse(readFileSync(new URL("../../fixtures/state.play.json", import.meta.url), "utf8"));
   const enemyHeavy = {
     ...msg,
     visible: [...msg.visible, { id: "sub", kind: "sub", x: 230, y: 400, h: 1 }],
     echoes: [...msg.echoes, { x: 900, y: 100, strength: 0.9, pitch: 1.5 }],
   };
-  const full = applyMessage(initialState(), enemyHeavy).state;
-  const fullWithExtras = { ...full, echoes: enemyHeavy.echoes, heard: enemyHeavy.heard, result: { truth: { subs: [{ x: 1, y: 2 }] } } };
+  const full = applyMessage(initialState(), enemyHeavy, 0).state;
+  const fullWithExtras = { ...full, heard: enemyHeavy.heard, result: { truth: { subs: [{ x: 1, y: 2 }] } } };
   const minimal = { you: { x: msg.you.x, y: msg.you.y, h: msg.you.h }, round: { bounds: msg.round.bounds } };
-  assert.deepEqual(minimapFromState(fullWithExtras, SIZE), minimapFromState(minimal, SIZE));
-  assert.deepEqual(minimapFromState(fullWithExtras, SIZE), minimapShapes(minimal.you, minimal.round.bounds, ARENA, SIZE));
-  const text = JSON.stringify(minimapFromState(fullWithExtras, SIZE));
-  for (const v of ["900", "230", "1.5"]) assert.ok(!text.includes(`:${v},`) && !text.includes(`:${v}}`), `leaked ${v}`);
+  const base = minimapShapes(minimal.you, minimal.round.bounds, ARENA, SIZE);
+
+  // As the echoes arrive: the base map plus one flash per echo point, nothing else.
+  const now = minimapFromState(fullWithExtras, SIZE, 0);
+  assert.deepEqual(now.slice(0, 3), base);
+  const flashes = now.slice(3);
+  assert.equal(flashes.length, enemyHeavy.echoes.length);
+  assert.ok(flashes.every((f) => f.type === "echo" && f.alpha === 1));
+  const at = (p) => minimapShapes(p, minimal.round.bounds, ARENA, SIZE)[2];
+  enemyHeavy.echoes.forEach((e, i) => assert.ok(Math.abs(flashes[i].x - at(e).x) < 1e-9 && Math.abs(flashes[i].y - at(e).y) < 1e-9));
+
+  // Once the flashes have faded, it is exactly you + bounds again.
+  assert.deepEqual(minimapFromState(fullWithExtras, SIZE, ECHO_FLASH_S), base);
+  assert.deepEqual(minimapFromState(minimal, SIZE), base);
+  // The lit enemy sub and the result's truth never appear.
+  const text = JSON.stringify(now);
+  for (const v of ["230"]) assert.ok(!text.includes(`:${v},`) && !text.includes(`:${v}}`), `leaked ${v}`);
 });

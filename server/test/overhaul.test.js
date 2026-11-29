@@ -49,6 +49,8 @@ test("fish swim freely across the shrinking edge (no pile-up)", () => {
   const real = createSim({ seed: 11, config: cfg });
   real.setConnected(0, true);
   real.setConnected(1, true);
+  real.setReady(0, true); // the lobby starts a match once everyone is ready
+  real.setReady(1, true);
   run(real, cfg.COUNTDOWN + 0.1);
   const fish = real.debug.registry.ofKind("fish");
   run(real, cfg.SHRINK_START + 70); // ~fully shrunk

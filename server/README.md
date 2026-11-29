@@ -51,14 +51,17 @@ sim.phase, sim.bounds, sim.scores, sim.roundNumber, sim.lastResult, sim.debug.*
 All of these stay within the contract. They are only additive fields or choices the spec left open.
 
 - **Round timer.** `ROUND_TIME = 150` s of play (server-local constant). The shrink starts at 60 s and reaches 400 × 300 at about 140 s. If nobody is hit by 150 s, the round is a draw (`result.winner = null`, nobody scores). `round.timeLeft` is 150 during `wait`/`countdown`, counts down in `play`, and freezes in `over`. `round.shrink` is how far the edge has moved in on each side, in units.
-- **Match end.** No rematch message exists in the protocol, so after a best-of-3 is won the `over` reveal runs for `OVER_TIME`, then a new match starts automatically (scores reset to 0-0).
-- **Disconnect.** If a player is gone for `DISCONNECT_FORFEIT` s during `countdown`/`play`, they forfeit the match. Reconnecting to the same room before that takes the free seat back. The server pings every socket every 3 s and drops any that miss a pong, so a hotspot drop-out without a clean close still counts as a disconnect.
-- **Page refresh.** A `role=player` connection that finds both seats taken (the old tab hasn't closed yet) watches as a spectator and takes the seat as soon as it frees up.
-- **Side swap.** Players swap spawn sides every round. Each round uses map seed `seed + n − 1`.
+- **Seats, lobby and free-for-all.** A room has `MAX_PLAYERS` (4) seats. Between matches the room is in the lobby (`phase "wait"`): every connected seat gets `{t:"lobby"}` (5 Hz and on changes), sends `{t:"ready", ready}`, and the match starts once at least `MIN_PLAYERS` connected players are all ready. Only those players are in the match (`sim.isInMatch(i)`); anyone joining later waits in the lobby with lobby messages only. The last sub alive wins the round.
+- **Match end.** After a best-of-3 is won the `over` reveal runs for `OVER_TIME`, then everyone goes back to the lobby (scores reset, ready flags cleared). Nothing restarts on its own.
+- **Disconnect.** If a player is gone for `DISCONNECT_FORFEIT` s during `countdown`/`play`, their sub sinks; if only one player is left, the match is over. If everyone leaves, the room goes back to the lobby. Reconnecting before the timeout takes the seat (and the sub) back. The server pings every socket every 3 s and drops any that miss a pong, so a hotspot drop-out without a clean close still counts as a disconnect.
+- **Page refresh.** The client sends a per-tab `&id=` in the ws URL. A connection with the id of a seat that is still held is the same tab reconnecting: it takes the seat over and the old socket is closed. Otherwise a joining player gets a free seat that is not in the current match, and if every seat is taken they watch as a spectator until one frees up.
+- **Side swap.** Spawns rotate every round (a duel uses the two facing spawns, 3-4 players all four). Each round uses map seed `seed + n − 1`.
 - **`result`** carries two extra fields, `scores` (after the round) and `matchOver`. `truth.torpedoes[].path` is sampled every 0.25 s, and `truth.pings[].at` is in seconds since the round's play started.
 - **`visible`** entries for rocks and wrecks carry an extra `r` (radius). Visibility uses distance to the object's **surface**, and a big object counts as in the lamp cone if any part of it is inside. Small objects (subs, fish, torpedoes) behave exactly as in the spec. Torpedoes in the light (yours included) are visible.
 - **`full`** (spectator) also gives `subs[].speed/hp`, and `fish[]` entries carry `id` and `kind`. Every reflector that isn't a sub is listed under `fish`.
-- **Unarmed torpedo.** A torpedo that reaches the enemy within `TORP_ARM_DIST` of its launcher detonates harmlessly and is gone. Torpedoes also die on the arena edge.
+- **Point-blank torpedo.** `TORP_ARM_DIST` is 0, so a torpedo kills anyone else inside `TORP_BLAST`, however close to the launcher (even at the moment of firing). The launcher is never hurt. Torpedoes die on the arena edge.
+- **Your own torpedo** is always in your `visible` list (`mine: true`), and you hear it (`heard` torpedo entries carry the torpedo's `id`).
+- **Angler fish.** One or two per round: `kind: "fish"` with `variant: "angler"`, slow and solitary.
 
 ## Playtest changes
 
@@ -75,7 +78,7 @@ All of these stay within the contract. They are only additive fields or choices 
 1. **Echo Doppler** uses the target's velocity along the line of sight **at ping time**. With the target's position at hit time instead, a crossing target at 200 units gives 0.97, which fails test 14 (±0.02). Closing and receding targets give the same values either way.
 2. **Torpedo noise cadence.** Noise is *emitted* every `TORP_NOISE_INTERVAL` (100 ms) and each burst takes its own travel time, so bursts arrive closer together as a torpedo closes: about 70 ms apart head-on at 120 u/s, about 100 ms when it isn't closing. C's `TORP_FADE` (0.3 s) covers both.
 3. **Torpedo pitch.** `C / (C − v_s)` means a torpedo coming straight at you stays at ×1.43. One on a passing line starts high and *falls* as it draws level. The pitch only rises if the listener turns into its path. Test 27 checks ×1.43 head-on and that the sound gets louder as the torpedo closes.
-4. **Collision thump** is sent at most once per second per sub, so holding W against a rock doesn't spam it.
+4. **Collision thump** is sent once per new contact with a rock or another sub (a 2-unit margin means resting contact never re-triggers), never while you keep pushing. Strength follows the impact speed; under 3 u/s it is silent. The subs involved hear it on their own hull straight away; everyone else hears it travel.
 
 ## Manual checklist (A.6), needs a second person to sign
 

@@ -2,14 +2,22 @@
 //
 // applyMessage(state, msg, now) -> {state, audioCalls}
 //   - `state` messages update you / round / visible.
-//   - Every `echoes` and `heard` entry becomes an audio call. Echoes are NOT kept:
-//     nothing in the returned state remembers where an echo came from.
+//   - Every `echoes` and `heard` entry becomes an audio call. The only memory of an
+//     echo is a short-lived flash point for the minimap (echoFlashes, ECHO_FLASH_S):
+//     the dot that blinks where your echo came from at the moment it reaches you.
+//   - `lobby` messages (who is in the room, who is ready) are kept for the lobby panel.
 //   - `result` messages are kept for the end-of-round reveal.
-// `now` (seconds, any clock) is only used to time the countdown overlay.
+// `now` (seconds, any clock) times the countdown overlay and the echo flashes.
 
 import { CONFIG } from "../shared/config.js";
 import { bearing, dist } from "../shared/math.js";
 import { AUDIO_API, HEARD_TO_AUDIO } from "../shared/audio-api.js";
+import { winnerText, scoreLine, matchSeats } from "./lib/lobby-model.js";
+
+/** How long an echo's flash stays on the minimap (it fades quickly). */
+export const ECHO_FLASH_S = 1.2;
+/** Brightness of an echo flash `age` seconds after it arrived: 1 -> 0, falling fast. */
+export const echoFlashAlpha = (age) => (age < 0 || age >= ECHO_FLASH_S ? 0 : (1 - age / ECHO_FLASH_S) ** 1.3);
 
 export function initialState() {
   return {
@@ -20,14 +28,16 @@ export function initialState() {
     phase: null,
     phaseSince: 0,
     receivedAt: 0,
-    myIndex: null, // which of truth.subs / round.scores is us; learnt from the first result
+    myIndex: null, // our seat (you.seat from the server; scores and colours are per seat)
+    lobby: null, // the latest lobby message
+    echoFlashes: [], // [{x, y, at}] recent echo points, for the minimap flash only
   };
 }
 
 /** Picks only the fields the audio API names, so nothing extra crosses the B -> C boundary. */
 function argsFor(fn, src) {
   const out = {};
-  for (const k of AUDIO_API[fn]) out[k] = src[k];
+  for (const k of AUDIO_API[fn]) if (src[k] !== undefined) out[k] = src[k]; // optional fields (torpedo id) only when sent
   return out;
 }
 
@@ -51,13 +61,14 @@ export function audioCallsFor(msg, you) {
   return calls;
 }
 
-/** Index of the truth sub nearest to our last known position. */
+/** Our seat: told by the server (you.seat); older servers: the truth sub nearest to us. */
 function guessMyIndex(result, you) {
+  if (Number.isInteger(you?.seat)) return you.seat;
   const subs = result?.truth?.subs;
   if (!you || !Array.isArray(subs) || subs.length === 0) return null;
   let best = 0;
   for (let i = 1; i < subs.length; i++) if (dist(subs[i], you) < dist(subs[best], you)) best = i;
-  return best;
+  return subs[best].player ?? best;
 }
 
 export function applyMessage(state, msg, now = 0) {
@@ -71,6 +82,11 @@ export function applyMessage(state, msg, now = 0) {
       round: msg.round,
       visible: Array.isArray(msg.visible) ? msg.visible : [],
       receivedAt: now,
+      myIndex: Number.isInteger(msg.you?.seat) ? msg.you.seat : state.myIndex,
+      echoFlashes: [
+        ...state.echoFlashes.filter((f) => now - f.at < ECHO_FLASH_S),
+        ...(msg.echoes ?? []).map((e) => ({ x: e.x, y: e.y, at: now })),
+      ],
     };
     if (phase !== state.phase) {
       next.phase = phase;
@@ -84,6 +100,17 @@ export function applyMessage(state, msg, now = 0) {
     const myIndex = state.myIndex ?? guessMyIndex(msg, state.you);
     return { state: { ...state, result: msg, myIndex }, audioCalls: [] };
   }
+
+  if (msg.t === "lobby") {
+    // Back in the lobby after a match: forget the old game so nothing of it lingers on screen.
+    if (msg.phase === "lobby" && state.round) {
+      return { state: { ...state, lobby: msg, you: null, round: null, visible: [], result: null, phase: null, echoFlashes: [] }, audioCalls: [] };
+    }
+    return { state: { ...state, lobby: msg }, audioCalls: [] };
+  }
+
+  // A `full` message on the player page: every seat was taken, so we are watching.
+  if (msg.t === "full" && msg.lobby) return { state: { ...state, lobby: { ...msg.lobby, you: null } }, audioCalls: [] };
 
   return { state, audioCalls: [] };
 }
@@ -106,8 +133,10 @@ export function outcomeFor(state, now = 0, holdS = OUTCOME_HOLD_S) {
   if (!kind) return null;
   const title = { win: "YOU WIN", lose: "YOU LOSE", draw: "DRAW" }[kind];
   const scores = r.scores ?? state.round.scores;
-  const score = mine === null || mine === undefined ? `${scores[0]} – ${scores[1]}` : `${scores[mine]} – ${scores[1 - mine]}`;
+  const seats = r.truth?.subs?.map((s, i) => s.player ?? i) ?? matchSeats(state.lobby);
+  const score = scoreLine(scores, seats, mine);
   let detail = `Round ${state.round.n} · ${score}`;
+  if (kind === "lose") detail = `${winnerText(w, mine)} · ${score}`;
   if (r.matchOver && kind !== "draw") detail = `${kind === "win" ? "Match won" : "Match lost"} · ${score}`;
   return { kind, title, detail };
 }
@@ -118,20 +147,14 @@ export function outcomeFor(state, now = 0, holdS = OUTCOME_HOLD_S) {
  */
 export function overlayFor(state, now = 0, cfg = CONFIG) {
   const phase = state.round?.phase;
-  if (!phase) return { kind: "connecting", text: "Connecting…", reveal: false };
-  if (phase === "wait") return { kind: "wait", text: "Waiting for the other sub…", reveal: false };
+  if (!phase) return state.lobby ? { kind: "lobby", text: "", reveal: false } : { kind: "connecting", text: "Connecting…", reveal: false };
+  if (phase === "wait") return { kind: "lobby", text: "", reveal: false }; // the lobby panel shows instead
   if (phase === "countdown") {
     const n = Math.max(1, Math.ceil(cfg.COUNTDOWN - (now - state.phaseSince) - 1e-9));
     return { kind: "countdown", text: String(n), reveal: false };
   }
   if (phase === "over") {
-    const w = state.result?.winner;
-    let text = "Round over";
-    if (state.result) {
-      if (w === null || w === undefined) text = "Draw";
-      else if (state.myIndex !== null) text = w === state.myIndex ? "You won the round" : "You were sunk";
-      else text = `Player ${w + 1} won the round`;
-    }
+    const text = state.result ? winnerText(state.result.winner, state.myIndex) : "Round over";
     return { kind: "over", text, reveal: true };
   }
   if (state.you && state.you.hp <= 0) return { kind: "sunk", text: "Sunk", reveal: false };

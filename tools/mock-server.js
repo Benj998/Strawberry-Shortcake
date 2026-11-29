@@ -340,6 +340,7 @@ export function createFreeWorld(cfg = CONFIG) {
       }
       if (t.dead || t.travelled < cfg.TORP_ARM_DIST) continue;
       for (let j = 0; j < 2; j++) {
+        if (j === t.owner) continue; // a torpedo never hits its own launcher (like the real server)
         const s = w.subs[j];
         if (s.hp > 0 && dist(s, t) <= cfg.TORP_BLAST) {
           s.hp = 0;

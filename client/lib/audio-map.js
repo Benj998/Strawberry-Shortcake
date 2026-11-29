@@ -20,7 +20,13 @@ export const VOICE = Object.freeze({
   // (low-passed) so it sounds unlike an enemy ping, but dark sines are hard to
   // place; the tick carries the high-frequency and onset cues the ears use for direction.
   echo: { level: 0.9, harmonicGain: 0.15, reverbWet: 0.1, attackS: 0.005, tickGain: 0.7, tickS: 0.015, tickHighpassHz: 2500 },
-  enemyPing: { level: 1.0, squareMix: 0.35, attackS: 0.002 },
+  // Your ping and theirs must never be confused, so they differ in every way at once:
+  //   yours:  ONE low, round "pong" (sine, an octave below BASE_PITCH), centred, long
+  //           and roomy (reverb), like the classic sonar ping going out;
+  //   theirs: TWO short, high, bright chirps (triangle + square sliding up), dry and
+  //           panned to where they pinged from.
+  ownPing: { level: 0.4, freqRatio: 0.5, partialGain: 0.25, attackS: 0.006, decayS: 1.1, reverbWet: 0.6, thumpGain: 0.6 },
+  enemyPing: { level: 1.0, squareMix: 0.35, attackS: 0.002, freqRatio: 1.6, chirps: 2, chirpS: 0.07, gapS: 0.09, sweep: 1.35 },
   // loudnessExponent 1: the torpedo's loudness follows its distance directly (no
   // compression), so you can hear how close it is.
   // A whoosh, not a whine: band-passed noise whose centre follows Doppler (sharp
@@ -32,6 +38,19 @@ export const VOICE = Object.freeze({
     flutterHz: 4.5, flutterDepth: 0.15, // filter wobble, as a fraction of the centre
   },
   launch: { level: 1.0, cutoffHz: 900, sweepFromHz: 120, sweepToHz: 40, durS: 0.6, reverbWet: 0.25 },
+  // The always-on music bed: quiet, low and slow, so it sets the mood without
+  // covering any cue (every game sound is above AMBIENT.maxHz's neighbourhood).
+  ambient: {
+    level: 0.11,
+    droneHz: [55, 82.41, 58.27], // A1, E2 and a faint A#1 against them (a minor second: unease)
+    droneGains: [1, 0.55, 0.18],
+    cutoffHz: 320, // everything stays dark
+    lfoHz: 0.045, // the filter breathes over ~20 s
+    maxHz: 300,
+    swellEveryS: [11, 24], // a slow low tone rises out of the dark now and then
+    swellHz: [[73.42, 65.41], [61.74, 55], [82.41, 73.42], [98, 87.31]], // falling pairs
+    swellS: [7, 11],
+  },
   collision: { level: 0.9, cutoffHz: 400, sweepFromHz: 90, sweepToHz: 35, durS: 0.3, reverbWet: 0.25 },
 });
 
@@ -109,23 +128,62 @@ export function echoParams({ bearing, strength, pitch }, cfg = CONFIG) {
 
 /** The enemy's ping reaching you: bright (high-pass), dry, short, sharp attack. */
 export function enemyPingParams({ bearing, strength, pitch }, cfg = CONFIG) {
+  const v = VOICE.enemyPing;
   return {
     waveform: "triangle+square",
-    squareMix: VOICE.enemyPing.squareMix,
-    gain: VOICE.enemyPing.level * loudness(strength),
+    pulses: v.chirps, // a double chirp: the rhythm alone says "that was them"
+    chirpS: v.chirpS,
+    gapS: v.gapS,
+    sweep: v.sweep, // each chirp slides up by this ratio
+    squareMix: v.squareMix,
+    gain: v.level * loudness(strength),
     filterType: "highpass",
     highpassHz: cfg.ENEMY_PING_HIGHPASS,
-    freqHz: cfg.BASE_PITCH * clampPitch(pitch, cfg),
+    freqHz: cfg.BASE_PITCH * v.freqRatio * clampPitch(pitch, cfg), // Doppler still moves it
     pos: sourcePos(bearing, cfg.PAN_DISTANCE),
     reverbWet: 0,
-    attackS: VOICE.enemyPing.attackS,
+    attackS: v.attackS,
     decayS: cfg.ENEMY_PING_DECAY,
   };
 }
 
-/** Torpedo whoosh: filter centres follow Doppler, gain follows strength (i.e. distance). */
-export function torpedoParams({ bearing, strength, pitch }, cfg = CONFIG) {
+/** Your own ping going out (no position: it is centred). See VOICE.ownPing. */
+export function ownPingParams(cfg = CONFIG) {
+  const v = VOICE.ownPing;
   return {
+    waveform: "sine",
+    pulses: 1,
+    gain: v.level,
+    freqHz: cfg.BASE_PITCH * v.freqRatio,
+    partialGain: v.partialGain,
+    thumpGain: v.thumpGain,
+    attackS: v.attackS,
+    decayS: v.decayS,
+    reverbWet: v.reverbWet,
+    pos: null, // centred: not panned
+  };
+}
+
+/**
+ * One slow "swell" of the ambient music: a low tone that fades in, slides down a
+ * little and fades out, somewhere in the stereo field. `random` is a () => [0, 1).
+ */
+export function ambientSwell(random) {
+  const a = VOICE.ambient;
+  const [fromHz, toHz] = a.swellHz[Math.floor(random() * a.swellHz.length)];
+  return {
+    delayS: a.swellEveryS[0] + random() * (a.swellEveryS[1] - a.swellEveryS[0]),
+    fromHz,
+    toHz,
+    durS: a.swellS[0] + random() * (a.swellS[1] - a.swellS[0]),
+    pan: random() * 1.6 - 0.8,
+  };
+}
+
+/** Torpedo whoosh: filter centres follow Doppler, gain follows strength (i.e. distance). */
+export function torpedoParams({ bearing, strength, pitch, id }, cfg = CONFIG) {
+  return {
+    key: id ?? "torpedo", // one voice per torpedo (yours and theirs can run at once)
     gain: VOICE.torpedo.level * clamp(strength, 0, 1) ** VOICE.torpedo.loudnessExponent,
     freqHz: cfg.TORP_WHINE_BASE * clampPitch(pitch, cfg),
     whooshHz: cfg.TORP_WHINE_BASE * clampPitch(pitch, cfg) * VOICE.torpedo.whooshRatio,

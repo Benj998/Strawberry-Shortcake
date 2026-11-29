@@ -3,7 +3,8 @@
 // file only connects them to the 3D view, the HTML HUD, the replay and settings.
 
 import { CONFIG, withOverrides } from "../shared/config.js";
-import { wsUrl, parseConnectQuery } from "../shared/protocol.js";
+import { wsUrl, parseConnectQuery, msgReady } from "../shared/protocol.js";
+import { lobbyView } from "./lib/lobby-model.js";
 import { missingAudioExports } from "../shared/audio-api.js";
 import { createClient, silentAudio } from "./lib/client.js";
 import { GAME_KEYS } from "./lib/input.js";
@@ -31,6 +32,8 @@ const miniCanvas = document.getElementById("minimap");
 const mctx = miniCanvas.getContext("2d");
 const diveBtn = document.getElementById("dive");
 const intro = document.getElementById("intro");
+const lobbyEl = document.getElementById("lobby");
+const readyBtn = document.getElementById("ready");
 const muteBtn = document.getElementById("mute");
 const statusEl = document.getElementById("status");
 const outcomeEl = document.getElementById("outcome");
@@ -74,18 +77,43 @@ const audioReady = import("./audio.js")
 let msgCount = 0;
 let msgRate = 0;
 let lastRateAt = nowS();
-if (!isSpectator) net = createNet({
-  url: wsUrl(location.host, room, "player", location.protocol === "https:"),
-  onMessage: (msg) => {
-    msgCount++;
-    if (msg.config) applyRoomConfig(msg.config);
-    client.onMessage(msg, nowS());
-  },
-  onStatus: (s) => {
-    statusEl.textContent = s === "open" ? "" : s === "connecting" ? "connecting…" : "connection lost, reconnecting…";
-    if (s !== "open") client.onDisconnect();
-  },
-});
+
+/** A random id for this tab, kept across refreshes, so the server gives a refreshed tab its seat back. */
+function tabId() {
+  try {
+    let id = sessionStorage.getItem("sonar-tab");
+    if (!id) sessionStorage.setItem("sonar-tab", (id = Math.random().toString(36).slice(2, 12)));
+    return id;
+  } catch {
+    return null;
+  }
+}
+
+/** Takes a seat: only once you choose Play, so someone who just wants to watch never holds one. */
+function connect() {
+  const id = tabId();
+  net = createNet({
+    url: wsUrl(location.host, room, "player", location.protocol === "https:") + (id ? `&id=${id}` : ""),
+    onMessage: (msg) => {
+      msgCount++;
+      if (msg.config) applyRoomConfig(msg.config);
+      client.onMessage(msg, nowS());
+    },
+    onStatus: (s) => {
+      statusEl.textContent = s === "open" ? "" : s === "connecting" ? "connecting…" : "connection lost, reconnecting…";
+      if (s !== "open") client.onDisconnect();
+    },
+  });
+}
+
+const spectate = () => location.assign(`spectate.html?room=${encodeURIComponent(room)}`);
+document.getElementById("watch").addEventListener("click", spectate);
+document.getElementById("spectate").addEventListener("click", spectate);
+readyBtn.addEventListener("click", toggleReady);
+function toggleReady() {
+  const v = lobbyView(client.state.lobby);
+  if (v?.canReady) net?.send(msgReady(!v.ready));
+}
 
 const settings = createSettings({ room, getConfig: () => liveCfg, onOpenChange: (open) => !open && canvas.focus() });
 settings.refresh(liveCfg);
@@ -103,6 +131,7 @@ diveBtn.addEventListener("click", async () => {
   client.setAudio(audio);
   intro.hidden = true;
   muteBtn.hidden = false;
+  connect();
   canvas.focus();
 });
 
@@ -115,6 +144,7 @@ muteBtn.addEventListener("click", () => {
 });
 
 addEventListener("keydown", (e) => {
+  if (e.code === "Enter" && !lobbyEl.hidden && !e.repeat) return toggleReady();
   if (!GAME_KEYS.has(e.code) || settings.open) return;
   e.preventDefault();
   client.onKeyDown(e.code, nowS(), e.repeat);
@@ -152,12 +182,45 @@ resize();
 
 let frameMs = 0;
 let shrinkStartedAt = null;
+let lobbyKey = "";
+
+/** The lobby panel: who is here, who is ready, and the Ready button. Hidden while you play. */
+function renderLobby(view) {
+  lobbyEl.hidden = !view;
+  if (!view) return;
+  const key = JSON.stringify(view);
+  if (key === lobbyKey) return;
+  lobbyKey = key;
+  lobbyEl.querySelector(".lobby-title").textContent = view.title;
+  lobbyEl.querySelector(".lobby-note").textContent = view.note;
+  lobbyEl.querySelector(".lobby-hint").textContent = view.startHint;
+  const list = lobbyEl.querySelector(".lobby-players");
+  list.replaceChildren(
+    ...view.players.map((p) => {
+      const li = document.createElement("li");
+      li.classList.toggle("you", p.you);
+      const name = document.createElement("span");
+      name.className = "name";
+      name.style.color = p.color;
+      name.textContent = p.you ? `${p.name} (you)` : p.name;
+      const status = document.createElement("span");
+      status.className = p.status.replace(" ", "-");
+      status.textContent = p.status;
+      li.append(name, status);
+      return li;
+    }),
+  );
+  readyBtn.hidden = !view.canReady;
+  readyBtn.textContent = view.ready ? "Ready ✓ (click to cancel)" : "Ready";
+  readyBtn.classList.toggle("on", view.ready);
+}
 
 function frame() {
   resize(); // cheap; also catches zoom / DPR changes that fire no resize event
   const now = nowS();
   client.onFrame(now);
   const state = client.state;
+  renderLobby(lobbyView(state.lobby));
   const { W, H, dpr } = size;
   const t0 = performance.now();
 
@@ -170,7 +233,7 @@ function frame() {
   const stats = view.render(state, you, now, liveCfg);
   drawOverlay(octx, { you, W, H, cfg: liveCfg, dpr });
 
-  // Minimap: only you and round.bounds go in (PLAN 6.4).
+  // Minimap: only you, round.bounds and your own echoes' flash points go in.
   mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   mctx.clearRect(0, 0, miniCanvas.width, miniCanvas.height);
   miniCanvas.hidden = !(state.you && state.round);
@@ -179,10 +242,12 @@ function frame() {
     else shrinkStartedAt = null;
     const shrinkFlash = shrinkStartedAt !== null && now - shrinkStartedAt < 3 && Math.floor(now * 3) % 2 === 0;
     const m = minimapSize(H, CONFIG);
-    drawMinimap(mctx, minimapFromState({ you: you ?? state.you, round: { bounds: state.round.bounds } }, m), 0, 0, { flash: shrinkFlash });
+    const mini = { you: you ?? state.you, round: { bounds: state.round.bounds }, echoFlashes: state.echoFlashes };
+    drawMinimap(mctx, minimapFromState(mini, m, now), 0, 0, { flash: shrinkFlash });
   }
 
-  const overlay = overlayFor(state, now, liveCfg);
+  // No banners (e.g. "Connecting…") while the start screen is up: we haven't connected yet.
+  const overlay = intro.hidden ? overlayFor(state, now, liveCfg) : { kind: null, text: "", reveal: false };
   hud.update(hudModel(state, overlay, you, stats.nearestEdge ?? Infinity, now, liveCfg));
   // End of round: YOU WIN / YOU LOSE for 2 s, then the replay.
   const outcome = outcomeFor(state, now);

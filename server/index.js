@@ -41,12 +41,14 @@ export function startServer({ port = CONFIG.PORT, host = "0.0.0.0", seed = null,
       id,
       seed: roomSeed,
       sim: createSim({ seed: roomSeed, config }),
-      players: [null, null],
+      players: null, // one socket (or null) per seat, set below
+      seatOwner: [], // the client id (?id=) that last held each seat, so a refresh gets it back
       spectators: new Set(),
-      waiting: [], // role=player sockets that found both seats taken (e.g. a page refresh)
+      waiting: [], // role=player sockets that found every seat taken (e.g. a page refresh)
       emptySince: null,
       timer: null,
     };
+    room.players = new Array(room.sim.seatCount).fill(null);
     startLoop(room);
     rooms.set(id, room);
     log(`[room ${id}] created, seed ${roomSeed}`);
@@ -73,7 +75,7 @@ export function startServer({ port = CONFIG.PORT, host = "0.0.0.0", seed = null,
         room.sim.tick();
         acc -= stepMs;
         ticked = true;
-        for (let i = 0; i < 2; i++) {
+        for (let i = 0; i < room.players.length; i++) {
           const msgs = room.sim.messagesFor(i);
           const ws = room.players[i];
           if (ws) for (const m of msgs) send(ws, m);
@@ -95,7 +97,7 @@ export function startServer({ port = CONFIG.PORT, host = "0.0.0.0", seed = null,
   }
 
   function checkIdle(room) {
-    const empty = !room.players[0] && !room.players[1] && room.spectators.size === 0;
+    const empty = room.players.every((p) => !p) && room.spectators.size === 0;
     if (!empty) {
       room.emptySince = null;
       return;
@@ -164,9 +166,22 @@ export function startServer({ port = CONFIG.PORT, host = "0.0.0.0", seed = null,
     room.spectators.delete(ws);
     room.waiting = room.waiting.filter((w) => w !== ws);
     room.players[seat] = ws;
+    room.seatOwner[seat] = ws.clientId;
     ws.seat = seat;
     room.sim.setConnected(seat, true);
     log(`[room ${room.id}] player ${seat} joined`);
+  }
+
+  /**
+   * A free seat for a joining player: their own seat back if they held one (refresh
+   * or drop-out), else a seat nobody is playing a match in, else any free seat.
+   */
+  function pickSeat(room, clientId) {
+    const free = room.players.map((p, i) => (p === null ? i : -1)).filter((i) => i >= 0);
+    if (free.length === 0) return -1;
+    const own = clientId ? free.find((i) => room.seatOwner[i] === clientId) : undefined;
+    if (own !== undefined) return own;
+    return free.find((i) => !room.sim.isInMatch(i)) ?? free[0];
   }
 
   const heartbeat = setInterval(() => {
@@ -186,7 +201,17 @@ export function startServer({ port = CONFIG.PORT, host = "0.0.0.0", seed = null,
     ws.seat = -1;
     ws.alive = true;
     ws.on("pong", () => (ws.alive = true));
-    const free = q.role === "player" ? room.players.findIndex((p) => p === null) : -1;
+    ws.clientId = new URLSearchParams((req.url || "").split("?")[1] || "").get("id")?.slice(0, 64) || null;
+    // The same tab reconnecting (a refresh) while its old socket is still open:
+    // the new socket takes the seat over and the old one is dropped.
+    const held = q.role === "player" && ws.clientId ? room.players.findIndex((p, i) => p && room.seatOwner[i] === ws.clientId) : -1;
+    if (held >= 0) {
+      const old = room.players[held];
+      room.players[held] = null;
+      old.seat = -1;
+      old.terminate();
+    }
+    const free = held >= 0 ? held : q.role === "player" ? pickSeat(room, ws.clientId) : -1;
     if (free >= 0) takeSeat(room, ws, free);
     else {
       room.spectators.add(ws);

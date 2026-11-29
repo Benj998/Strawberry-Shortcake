@@ -40,7 +40,9 @@ test("the whole duel script runs through dispatch; every echo/heard reaches audi
   assert.equal(heardCalls.length, heard);
   assert.ok(echoes > 0 && heard > 0);
   for (const c of spy.callsTo("playEcho")) assert.ok(Number.isFinite(c[0].bearing));
-  assert.ok(!/echo|heard/i.test(JSON.stringify(state)));
+  const { echoFlashes, ...rest } = state; // echo points live only briefly, for the minimap flash
+  assert.ok(!/echo|heard/i.test(JSON.stringify(rest)));
+  assert.ok(echoFlashes.every((f) => Object.keys(f).sort().join() === "at,x,y"));
   assert.equal(state.round.phase, "over");
   assert.ok(state.result, "the script ends with a result for the reveal");
 });

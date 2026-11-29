@@ -115,7 +115,9 @@ test("mock server over a real socket: serves the client, replays valid state, ac
   try {
     const page = await fetch(`http://localhost:${srv.port}/`);
     assert.equal(page.status, 200);
-    assert.match(await page.text(), /Click to dive/);
+    const html = await page.text();
+    assert.match(html, /id="dive">Play</, "the start screen offers Play");
+    assert.match(html, /id="watch">Spectate</, "and Spectate");
     assert.equal((await fetch(`http://localhost:${srv.port}/shared/config.js`)).status, 200);
     assert.equal((await fetch(`http://localhost:${srv.port}/fixtures/state.play.json`)).status, 200);
 

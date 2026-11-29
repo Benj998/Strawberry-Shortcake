@@ -125,6 +125,38 @@ export function makeFish(cfg, { x, y, h, school, rand }) {
   return fish;
 }
 
+/**
+ * An angler fish: big, solitary and slow, with a glowing lure (the client draws it).
+ * Counts as a fish for echoes and torpedoes; `variant` tells the view what to draw.
+ */
+export function makeAngler(cfg, { x, y, h, rand }) {
+  const fish = makeReflector(cfg, { kind: "fish", x, y, h, radius: ANGLER_RADIUS, absorbsTorpedo: true });
+  fish.variant = "angler";
+  fish.update = function (dt, ctx) {
+    // Drift on a slowly wandering heading, turning away from edges and rocks.
+    this.h = wrapAngle(this.h + (ctx.rand() - 0.5) * 0.6 * dt);
+    const b = ctx.bounds;
+    const m = 50;
+    if (this.x < b.x0 + m || this.x > b.x1 - m || this.y < b.y0 + m || this.y > b.y1 - m) {
+      const toMid = Math.atan2((b.y0 + b.y1) / 2 - this.y, (b.x0 + b.x1) / 2 - this.x);
+      this.h = wrapAngle(this.h + clamp(wrapAngle(toMid - this.h), -dt, dt));
+    }
+    for (const rk of ctx.rocks) {
+      const ox = this.x - rk.x;
+      const oy = this.y - rk.y;
+      const d = Math.hypot(ox, oy);
+      if (d < rk.r + this.radius + 10 && d > 0) this.h = wrapAngle(this.h + clamp(wrapAngle(Math.atan2(oy, ox) - this.h), -2 * dt, 2 * dt));
+    }
+    this.vx = Math.cos(this.h) * ANGLER_SPEED;
+    this.vy = Math.sin(this.h) * ANGLER_SPEED;
+    this.x = clamp(this.x + this.vx * dt, b.x0 + this.radius, b.x1 - this.radius);
+    this.y = clamp(this.y + this.vy * dt, b.y0 + this.radius, b.y1 - this.radius);
+  };
+  return fish;
+}
+const ANGLER_RADIUS = 6;
+const ANGLER_SPEED = 6;
+
 /** Updates the shared school state (centroid and slowly wandering heading). */
 export function updateSchools(schools, fish, dt, rand, bounds) {
   for (const s of schools) {

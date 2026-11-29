@@ -3,7 +3,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { CONFIG } from "../../shared/config.js";
-import { echoParams, enemyPingParams, torpedoParams, thumpParams, makeImpulse } from "../lib/audio-map.js";
+import {
+  echoParams, enemyPingParams, torpedoParams, thumpParams, makeImpulse, ownPingParams, ambientSwell, VOICE,
+} from "../lib/audio-map.js";
+import { rng } from "../../shared/math.js";
 
 const approx = (a, b, eps, msg) => assert.ok(Math.abs(a - b) <= eps, `${msg ?? ""} ${a} vs ${b}`);
 const at = (strength, pitch = 1) => ({ bearing: 0, strength, pitch });
@@ -26,7 +29,8 @@ test("5. freqHz = BASE_PITCH x pitch, clamped to [0.6, 1.6]", () => {
   assert.equal(echoParams(at(0.4, 1)).freqHz, 880);
   assert.equal(echoParams(at(0.4, 3)).freqHz, 880 * 1.6);
   assert.equal(echoParams(at(0.4, 0.1)).freqHz, 880 * 0.6);
-  assert.equal(enemyPingParams(at(0.4, 3)).freqHz, 880 * 1.6);
+  // The enemy ping sits above the base note (VOICE.enemyPing.freqRatio); Doppler still scales and clamps it.
+  assert.equal(enemyPingParams(at(0.4, 3)).freqHz, 880 * VOICE.enemyPing.freqRatio * 1.6);
 });
 
 test("6. enemy ping is dry and bright, echo is wet and dark: they differ in 3+ ways", () => {
@@ -74,4 +78,34 @@ test("C.7: reverb impulse is generated in under 100 ms, decays, and is determini
   const energy = (a, from, to) => a.slice(from, to).reduce((s, v) => s + v * v, 0);
   assert.ok(energy(left, 0, 4800) > 50 * energy(left, left.length - 4800, left.length));
   assert.deepEqual(makeImpulse(8000)[0], makeImpulse(8000)[0]);
+});
+
+test("your ping and the enemy's ping differ in pitch, rhythm, space and direction", () => {
+  const mine = ownPingParams();
+  const theirs = enemyPingParams(at(0.4, 1));
+  assert.ok(theirs.freqHz / mine.freqHz >= 2.5, "theirs is well over an octave higher");
+  assert.equal(mine.pulses, 1);
+  assert.equal(theirs.pulses, 2, "theirs is a double chirp");
+  assert.ok(mine.reverbWet > 0.3 && theirs.reverbWet === 0, "yours rings in the water, theirs is dry");
+  assert.ok(mine.decayS > 3 * theirs.chirpS, "yours is long, theirs is short");
+  assert.equal(mine.pos, null, "yours is centred");
+  assert.ok(theirs.pos, "theirs comes from a direction");
+});
+
+test("ambient music: low, slow swells at random times, never in the cue range", () => {
+  const random = rng(4);
+  for (let i = 0; i < 200; i++) {
+    const s = ambientSwell(random);
+    assert.ok(s.delayS >= 11 && s.delayS <= 24);
+    assert.ok(s.fromHz < VOICE.ambient.maxHz && s.toHz < VOICE.ambient.maxHz);
+    assert.ok(s.durS >= 7 && s.durS <= 11 && Math.abs(s.pan) <= 0.8);
+  }
+  assert.ok(VOICE.ambient.droneHz.every((hz) => hz < VOICE.ambient.maxHz));
+  assert.ok(VOICE.ambient.cutoffHz <= VOICE.ambient.maxHz + 50, "filtered dark");
+  assert.ok(VOICE.ambient.level <= 0.15, "quiet");
+});
+
+test("each torpedo gets its own voice key (yours and theirs at once)", () => {
+  assert.equal(torpedoParams({ bearing: 0, strength: 0.3, pitch: 1, id: "t7" }).key, "t7");
+  assert.equal(torpedoParams({ bearing: 0, strength: 0.3, pitch: 1 }).key, "torpedo", "no id: one shared voice");
 });

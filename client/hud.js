@@ -4,6 +4,7 @@
 
 import { CONFIG } from "../shared/config.js";
 import { clamp } from "../shared/math.js";
+import { scoreLine, matchSeats } from "./lib/lobby-model.js";
 
 /** Fraction of a cooldown still to wait, clamped to [0, 1] (0 = ready). */
 export function cooldownFraction(remaining, total) {
@@ -56,9 +57,8 @@ export function hudModel(state, overlay, you, nearestEdge, now = 0, cfg = CONFIG
     out.speed = { gauge: speedGauge(you.speed, cfg), value: Math.round(you.speed), reverse: you.speed < 0 };
   }
   if (round) {
-    const mine = state.myIndex;
-    const [a, b] = round.scores;
-    out.score = mine === null || mine === undefined ? `${a} – ${b}` : `YOU ${round.scores[mine]} – ${round.scores[1 - mine]} THEM`;
+    // Everyone in the match: "YOU 1 · P2 0 · P3 1".
+    out.score = scoreLine(round.scores, matchSeats(state.lobby), state.myIndex);
     out.round = round.n;
     out.timer = formatTime(round.timeLeft);
     if (round.phase === "play") {
@@ -66,7 +66,7 @@ export function hudModel(state, overlay, you, nearestEdge, now = 0, cfg = CONFIG
       if (nearestEdge < EDGE_WARN) out.warnings.push({ id: "edge", text: "ARENA EDGE", blink: false });
     }
   }
-  if (overlay?.kind && overlay.kind !== "over") out.banner = { kind: overlay.kind, text: overlay.text };
+  if (overlay?.kind && overlay.kind !== "over" && overlay.kind !== "lobby") out.banner = { kind: overlay.kind, text: overlay.text };
   return out;
 }
 

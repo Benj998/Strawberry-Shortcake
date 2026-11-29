@@ -3,16 +3,22 @@
 // Pure and deterministic: no Date.now(), no timers, no sockets. Time only moves
 // through tick(), which advances exactly 1 / TICK_HZ seconds.
 //
+// Up to MAX_PLAYERS seats play a free-for-all: the last sub alive wins the round,
+// first to ROUNDS_TO_WIN round wins takes the match. Between matches the room is
+// in the lobby (phase "wait"): a match starts once at least MIN_PLAYERS seated
+// players are connected and every one of them is ready.
+//
 //   const sim = createSim({ seed: 1, config });
 //   sim.setConnected(0, true); sim.setConnected(1, true);
+//   sim.setReady(0, true); sim.setReady(1, true);   // lobby -> countdown
 //   sim.setInput(0, { turn: 1, thrust: 1 }); sim.ping(0); sim.fire(0);
 //   sim.tick();
-//   sim.messagesFor(0)   // drains the player's outgoing messages (state, result)
+//   sim.messagesFor(0)   // drains a seat's outgoing messages (lobby, state, result)
 //   sim.snapshot()       // spectator `full` message (whole truth)
 
 import { CONFIG, withOverrides } from "../shared/config.js";
 import { clamp, dist, fromAngle, rng, relAngle, wrapAngle, TAU } from "../shared/math.js";
-import { createRegistry, makeFish, makeReflector, updateSchools } from "./entities.js";
+import { createRegistry, makeAngler, makeFish, makeReflector, updateSchools } from "./entities.js";
 import { castRay, fullBounds, generateMap, lineBlocked } from "./world.js";
 
 // Server-local tunables (not part of the shared contract).
@@ -20,7 +26,10 @@ export const ROUND_TIME = 150; // s of play before a draw. Shrink reaches its mi
 const LAUNCH_POWER = 1.0;
 const TORP_NOISE_POWER = 0.6;
 const COLLISION_POWER = 0.8;
-const COLLISION_COOLDOWN = 1.0; // s between collision sounds per sub
+const COLLISION_MIN_IMPACT = 3; // u/s: gentler touches make no sound
+const CONTACT_SLOP = 2; // units: still "touching" this far out, so resting contact never re-triggers
+const LOBBY_EVERY = 6; // ticks between lobby messages (5 Hz), plus one on every change
+const ANGLERS = [1, 2]; // angler fish per round
 const RING_KEEP = 5; // s a ping ring stays in the spectator stream
 const ECHO_HEARD_KEEP = 5; // s an enemy echo stays in the spectator stream
 const PATH_STEP = 0.25; // s between recorded torpedo path points
@@ -96,29 +105,27 @@ export function applyClientMsg(sim, i, m) {
   }
   if (m.t === "ping") return sim.ping(i);
   if (m.t === "fire") return sim.fire(i);
+  if (m.t === "ready") return sim.setReady(i, m.ready === true);
   return false;
 }
 
-export function createSim({ seed = 1, config = CONFIG, connected = [false, false] } = {}) {
+export function createSim({ seed = 1, config = CONFIG, connected = [] } = {}) {
   let cfg = config;
   const baseCfg = config;
   const dt = 1 / cfg.TICK_HZ;
+  const N = cfg.MAX_PLAYERS ?? 2; // seats, fixed at creation
   let tickN = 0;
   let time = 0;
   const rand = rng((seed ^ 0x5eed) >>> 0);
 
   const registry = createRegistry();
   const events = createQueue();
-  const outbox = [[], []];
-  const pending = [
-    { echoes: [], heard: [] },
-    { echoes: [], heard: [] },
-  ];
+  const outbox = Array.from({ length: N }, () => []);
+  const pending = Array.from({ length: N }, () => ({ echoes: [], heard: [] }));
   // offSince is set only by a real disconnect, so a never-connected seat never forfeits.
-  const conn = [
-    { on: !!connected[0], offSince: null },
-    { on: !!connected[1], offSince: null },
-  ];
+  // ready: clicked Ready in the lobby. inMatch: has a sub in the current match.
+  const seats = Array.from({ length: N }, (_, i) => ({ on: !!connected[i], offSince: null, ready: false, inMatch: false }));
+  let lobbyDirty = true;
 
   const makeSub = (i) => ({
     id: `s${i}`,
@@ -135,7 +142,7 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     thrust: 0,
     cdPing: 0,
     cdTorp: 0,
-    lastCollision: -Infinity,
+    contacts: new Set(), // what this sub is touching (rock ids, other sub ids)
     R: cfg.REFLECT.sub,
     radius: cfg.SUB_RADIUS,
     absorbsTorpedo: false,
@@ -143,7 +150,11 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     alive: true,
     update() {},
   });
-  const subs = [makeSub(0), makeSub(1)];
+  const subs = Array.from({ length: N }, (_, i) => makeSub(i));
+  /** Subs taking part in the current match (dead ones included). */
+  const inMatch = () => subs.filter((s) => seats[s.player].inMatch);
+  /** A seat that really disconnected (a never-connected seat, e.g. in tests, is not "gone"). */
+  const gone = (i) => !seats[i].on && seats[i].offSince !== null;
 
   let rocks = [];
   let schools = [];
@@ -158,7 +169,7 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
   let replay = null; // this round's recording, see recordFrame
   let overrides = {}; // live config changes, echoed to clients as `config`
   let configDirty = false;
-  const round = { n: 1, scores: [0, 0], phase: "wait", phaseStart: 0, playStart: 0, matchOver: false };
+  const round = { n: 1, scores: new Array(N).fill(0), phase: "wait", phaseStart: 0, playStart: 0, matchOver: false };
   let lastResult = null;
 
   // ------------------------------------------------------------------ setup
@@ -174,12 +185,12 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     s.cdPing = 0;
     s.cdTorp = 0;
     s.alive = true;
-    s.lastCollision = -Infinity;
+    s.contacts.clear();
   }
 
   function resetDynamic() {
     registry.clear();
-    for (const s of subs) registry.add(s);
+    for (const s of inMatch()) registry.add(s);
     torps = [];
     events.clear();
     for (const p of pending) {
@@ -199,10 +210,11 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     const map = generateMap((seed + round.n - 1) >>> 0, cfg);
     resetDynamic();
     rocks = map.rocks;
-    // Players swap sides each round.
-    const swap = (round.n - 1) % 2 === 1;
-    placeSub(subs[0], map.spawns[swap ? 1 : 0]);
-    placeSub(subs[1], map.spawns[swap ? 0 : 1]);
+    // A duel uses the two facing spawns; 3-4 players use all four. The order
+    // rotates each round so nobody keeps the same corner.
+    const players = inMatch();
+    const spots = players.length <= 2 ? [0, 1] : [0, 1, 2, 3];
+    players.forEach((s, k) => placeSub(s, map.spawns[spots[(k + round.n - 1) % spots.length]]));
     schools = map.schools.map((s) => ({ cx: s.x, cy: s.y, h: s.h }));
     map.schools.forEach((s, k) => {
       for (let j = 0; j < s.n; j++) {
@@ -219,12 +231,23 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
         );
       }
     });
+    // The occasional angler fish, away from rocks and spawns.
+    const anglers = ANGLERS[0] + Math.floor(rand() * (ANGLERS[1] - ANGLERS[0] + 1));
+    for (let k = 0; k < anglers; k++) {
+      for (let tries = 0; tries < 50; tries++) {
+        const p = { x: 100 + rand() * (cfg.ARENA_W - 200), y: 100 + rand() * (cfg.ARENA_H - 200) };
+        if (rocks.some((r) => dist(r, p) < r.r + 30) || map.spawns.some((s) => dist(s, p) < 150)) continue;
+        registry.add(makeAngler(cfg, { ...p, h: rand() * TAU - Math.PI, rand }));
+        break;
+      }
+    }
   }
 
   function setPhase(p) {
     round.phase = p;
     round.phaseStart = time;
     if (p === "play") round.playStart = time;
+    lobbyDirty = true;
   }
 
   function startCountdown() {
@@ -234,8 +257,29 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
 
   function resetMatch() {
     round.n = 1;
-    round.scores = [0, 0];
+    round.scores = new Array(N).fill(0);
     round.matchOver = false;
+  }
+
+  /** Lobby -> match: everyone connected and ready plays. Ready flags reset for next time. */
+  function startMatch() {
+    for (const st of seats) {
+      st.inMatch = st.on && st.ready;
+      st.ready = false;
+    }
+    resetMatch();
+    startCountdown();
+  }
+
+  /** Back to the lobby: nobody is in a match until everyone readies up again. */
+  function toLobby() {
+    for (const st of seats) {
+      st.inMatch = false;
+      st.ready = false;
+    }
+    resetMatch();
+    resetDynamic();
+    setPhase("wait");
   }
 
   // --------------------------------------------------------------- outgoing
@@ -244,10 +288,6 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     const q = outbox[i];
     q.push(msg);
     if (q.length > OUTBOX_MAX) q.splice(0, q.length - OUTBOX_MAX);
-  }
-
-  function playTime() {
-    return round.phase === "play" || round.phase === "over" ? time - round.playStart : 0;
   }
 
   function shrinkAmount() {
@@ -260,11 +300,26 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     else if (round.phase === "over") timeLeft = Math.max(0, ROUND_TIME - (round.phaseStart - round.playStart));
     return {
       n: round.n,
-      scores: [round.scores[0], round.scores[1]],
+      scores: [...round.scores],
       phase: round.phase,
       timeLeft,
       shrink: shrinkAmount(),
       bounds: { ...bounds },
+    };
+  }
+
+  /** Who is in the room. Sent to every seat (and spectators via snapshot). */
+  function lobbyInfo(you) {
+    return {
+      t: "lobby",
+      you,
+      phase: round.phase === "wait" ? "lobby" : "match",
+      players: seats
+        .map((st, seat) => ({ seat, ready: st.ready, inMatch: st.inMatch, connected: st.on }))
+        .filter((p) => p.connected || p.inMatch),
+      min: cfg.MIN_PLAYERS ?? 2,
+      max: N,
+      scores: [...round.scores],
     };
   }
 
@@ -288,9 +343,15 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     for (const r of rocks) consider(r.id, r.kind, r.x, r.y, 0, r.r, { r: r.r });
     for (const e of registry.all()) {
       if (e === me || !e.alive || !e.visibleAs) continue;
-      consider(e.id, e.visibleAs, e.x, e.y, e.h, e.radius);
+      // Extras: which seat a sub is (its colour), and an angler fish's variant.
+      const extra = e.kind === "sub" ? { player: e.player } : e.variant ? { variant: e.variant } : undefined;
+      consider(e.id, e.visibleAs, e.x, e.y, e.h, e.radius, extra);
     }
-    for (const t of torps) consider(t.id, "torpedo", t.x, t.y, t.h, 2);
+    for (const t of torps) {
+      // Your own torpedo carries a running light: you can always see it fly.
+      if (t.owner === i) out.push({ id: t.id, kind: "torpedo", x: t.x, y: t.y, h: t.h, mine: true });
+      else consider(t.id, "torpedo", t.x, t.y, t.h, 2);
+    }
     return out;
   }
 
@@ -299,7 +360,7 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     const p = pending[i];
     const msg = {
       t: "state",
-      you: { x: s.x, y: s.y, h: s.h, speed: s.speed, hp: s.hp, cdPing: s.cdPing, cdTorp: s.cdTorp },
+      you: { x: s.x, y: s.y, h: s.h, speed: s.speed, hp: s.hp, cdPing: s.cdPing, cdTorp: s.cdTorp, seat: i },
       round: roundInfo(),
       visible: computeVisible(i),
       echoes: p.echoes,
@@ -313,6 +374,9 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
   // ----------------------------------------------------------------- sound
 
   const clampPitch = (p) => clamp(p, cfg.DOPPLER_CLAMP[0], cfg.DOPPLER_CLAMP[1]);
+
+  /** Seats (other than `except`) that can hear things: everyone in the match. */
+  const listeners = (except = -1) => inMatch().filter((s) => s.player !== except).map((s) => s.player);
 
   /**
    * Schedules a one-way sound from point `from` (emitter velocity `ve`) to player `to`.
@@ -360,7 +424,7 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
   const reflectR = (e) => (e.fixedR ? e.R : cfg.REFLECT[e.kind] ?? e.R);
 
   function ping(i) {
-    if (round.phase !== "play") return false;
+    if (round.phase !== "play" || !seats[i]?.inMatch) return false;
     const me = subs[i];
     if (me.hp <= 0 || me.cdPing > EPS) return false;
     me.cdPing = cfg.PING_COOLDOWN;
@@ -424,8 +488,8 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
       });
     }
 
-    // Direct sound to the enemy.
-    scheduleHeard(1 - i, "ping", E, cfg.PING_POWER, Ve);
+    // Direct sound to everyone else.
+    for (const j of listeners(i)) scheduleHeard(j, "ping", E, cfg.PING_POWER, Ve);
 
     pingLog.push({ owner: i, at: time - round.playStart, x: E.x, y: E.y });
     rings.push({ x: E.x, y: E.y, t0: time, owner: i });
@@ -436,7 +500,7 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
   // ------------------------------------------------------------- torpedoes
 
   function fire(i) {
-    if (round.phase !== "play") return false;
+    if (round.phase !== "play" || !seats[i]?.inMatch) return false;
     const me = subs[i];
     if (me.hp <= 0 || me.cdTorp > EPS) return false;
     me.cdTorp = cfg.TORP_COOLDOWN;
@@ -461,7 +525,9 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     };
     torps.push(t);
     torpLog.push({ owner: i, path });
-    scheduleHeard(1 - i, "launch", nose, LAUNCH_POWER);
+    for (const j of listeners(i)) scheduleHeard(j, "launch", nose, LAUNCH_POWER);
+    // A point-blank shot: anyone already inside the blast at the nose is hit now.
+    detonateIfHit(t);
     return true;
   }
 
@@ -473,49 +539,61 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
   /**
    * Torpedo engine noise, heard where the torpedo is NOW (no travel delay), so it
    * pans smoothly past the listener. Pitch follows the current radial speed, so it
-   * slides from sharp to flat as the torpedo goes by.
+   * slides from sharp to flat as the torpedo goes by. Everyone in the match hears
+   * it, its owner included (they hear their own torpedo run away from them).
    */
   function torpedoNoise(t) {
-    const L = subs[1 - t.owner];
-    const d = dist(t, L);
-    // Spreading loss (ref / (ref + d)) on top of absorption, so a torpedo is clearly
-    // louder close by than far away; absorption alone barely changes over the arena.
-    const ref = cfg.TORP_NOISE_REF_DIST ?? Infinity;
-    const spread = Number.isFinite(ref) ? ref / (ref + d) : 1;
-    const strength = TORP_NOISE_POWER * spread * Math.exp(-cfg.ALPHA * d);
-    if (strength < cfg.HEARD_THRESHOLD || d === 0) return;
-    const vr = (t.vx * (L.x - t.x) + t.vy * (L.y - t.y)) / d; // toward the listener
-    pending[1 - t.owner].heard.push({
-      kind: "torpedo",
-      bearing: Math.atan2(t.y - L.y, t.x - L.x),
-      strength,
-      pitch: clampPitch(cfg.C / Math.max(1e-6, cfg.C - vr)),
-    });
+    for (const j of listeners()) {
+      const L = subs[j];
+      const d = dist(t, L);
+      // Spreading loss (ref / (ref + d)) on top of absorption, so a torpedo is clearly
+      // louder close by than far away; absorption alone barely changes over the arena.
+      const ref = cfg.TORP_NOISE_REF_DIST ?? Infinity;
+      const spread = Number.isFinite(ref) ? ref / (ref + d) : 1;
+      const strength = TORP_NOISE_POWER * spread * Math.exp(-cfg.ALPHA * d);
+      if (strength < cfg.HEARD_THRESHOLD || d === 0) continue;
+      const vr = (t.vx * (L.x - t.x) + t.vy * (L.y - t.y)) / d; // toward the listener
+      pending[j].heard.push({
+        kind: "torpedo",
+        id: t.id,
+        bearing: Math.atan2(t.y - L.y, t.x - L.x),
+        strength,
+        pitch: clampPitch(cfg.C / Math.max(1e-6, cfg.C - vr)),
+      });
+    }
+  }
+
+  const pendingKills = []; // {killer, victim} found this tick, applied in simulate()
+
+  /**
+   * Kills every other live sub within TORP_BLAST of the torpedo. The launcher is
+   * never hurt. TORP_ARM_DIST (0 by default) can still make close shots duds.
+   * Returns true if it went off.
+   */
+  function detonateIfHit(t) {
+    const owner = subs[t.owner];
+    const victims = inMatch().filter((s) => s !== owner && s.hp > 0 && dist(s, t) <= cfg.TORP_BLAST);
+    if (victims.length === 0) return false;
+    if (dist(owner, t) > cfg.TORP_ARM_DIST) for (const v of victims) pendingKills.push({ killer: t.owner, victim: v.player });
+    t.alive = false;
+    return true;
   }
 
   function updateTorpedoes(stepDt) {
-    const kills = [];
     for (const t of torps) {
+      if (!t.alive) continue; // already went off this tick (point-blank)
       const prev = { x: t.x, y: t.y };
       t.x += t.vx * stepDt;
       t.y += t.vy * stepDt;
       t.traveled += t.speed * stepDt;
-      const enemy = subs[1 - t.owner];
-      const owner = subs[t.owner];
       if (lineBlocked(prev, t, rocks)) t.alive = false;
       else if (t.x < bounds.x0 || t.x > bounds.x1 || t.y < bounds.y0 || t.y > bounds.y1) t.alive = false;
       else {
-        const hitAbsorbers = registry.all().filter(
-          (e) => e.alive && e.absorbsTorpedo && dist(e, t) <= cfg.TORP_BLAST,
-        );
+        const hitAbsorbers = registry.all().filter((e) => e.alive && e.absorbsTorpedo && dist(e, t) <= cfg.TORP_BLAST);
         if (hitAbsorbers.length > 0) {
           for (const e of hitAbsorbers) registry.remove(e);
           t.alive = false;
-        } else if (enemy.hp > 0 && dist(enemy, t) <= cfg.TORP_BLAST) {
-          // Unarmed near the launcher: it detonates harmlessly.
-          if (dist(owner, t) > cfg.TORP_ARM_DIST) kills.push({ killer: t.owner, victim: 1 - t.owner });
-          t.alive = false;
-        } else if (t.traveled >= cfg.TORP_RANGE - EPS) t.alive = false;
+        } else if (!detonateIfHit(t) && t.traveled >= cfg.TORP_RANGE - EPS) t.alive = false;
       }
       if (!t.alive || time - t.lastPathAt >= PATH_STEP - EPS) {
         t.path.push({ x: t.x, y: t.y });
@@ -527,7 +605,24 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
       }
     }
     torps = torps.filter((t) => t.alive);
-    return kills;
+    return pendingKills.splice(0);
+  }
+
+  // ------------------------------------------------------------- collisions
+
+  /**
+   * A new contact: one thump, louder the harder the hit. The sub(s) involved hear
+   * it on their own hull straight away; everyone else hears it travel.
+   * `hit` are the seats whose hull it is.
+   */
+  function collisionSound(point, impact, hit) {
+    if (impact < COLLISION_MIN_IMPACT) return;
+    const k = clamp(impact / cfg.SUB_MAX_SPEED, 0.15, 1);
+    for (const i of hit) {
+      const s = subs[i];
+      pending[i].heard.push({ kind: "collision", bearing: Math.atan2(point.y - s.y, point.x - s.x), strength: Math.max(0.2, k), pitch: 1 });
+    }
+    for (const j of listeners()) if (!hit.includes(j)) scheduleHeard(j, "collision", point, COLLISION_POWER * k);
   }
 
   // ------------------------------------------------------------- movement
@@ -550,23 +645,28 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     s.vy = Math.sin(s.h) * s.speed;
     s.x += s.vx * stepDt;
     s.y += s.vy * stepDt;
-    // Rocks: push out, stop, and the enemy hears the thump.
+    // Rocks: push out and stop. A thump only when contact starts.
     for (const r of rocks) {
       const dx = s.x - r.x;
       const dy = s.y - r.y;
       const d = Math.hypot(dx, dy);
       const min = r.r + s.radius;
-      if (d >= min) continue;
+      if (d >= min + CONTACT_SLOP) {
+        s.contacts.delete(r.id);
+        continue;
+      }
+      if (d >= min) continue; // resting against it: still in contact, no new thump
       const ux = d > 0 ? dx / d : 1;
       const uy = d > 0 ? dy / d : 0;
+      if (!s.contacts.has(r.id)) {
+        s.contacts.add(r.id);
+        const impact = Math.max(0, -(s.vx * ux + s.vy * uy)); // speed into the rock
+        collisionSound({ x: r.x + ux * r.r, y: r.y + uy * r.r }, impact, [s.player]);
+      }
       s.x = r.x + ux * min;
       s.y = r.y + uy * min;
       s.speed = 0;
       s.vx = s.vy = 0;
-      if (time - s.lastCollision >= COLLISION_COOLDOWN) {
-        s.lastCollision = time;
-        scheduleHeard(1 - s.player, "collision", { x: s.x, y: s.y }, COLLISION_POWER);
-      }
     }
     // The arena edge stops the sub like a rock does (no slow push-back stutter).
     if (clampToBounds(s)) {
@@ -586,20 +686,38 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     return outward;
   }
 
+  /** Subs bump apart; the first touch between two subs is one thump for both. */
   function separateSubs() {
-    const [a, b] = subs;
-    const d = dist(a, b);
-    const min = a.radius + b.radius;
-    if (d >= min) return;
-    const ux = d > 0 ? (b.x - a.x) / d : 1;
-    const uy = d > 0 ? (b.y - a.y) / d : 0;
-    const push = (min - d) / 2;
-    a.x -= ux * push;
-    a.y -= uy * push;
-    b.x += ux * push;
-    b.y += uy * push;
-    clampToBounds(a);
-    clampToBounds(b);
+    const list = inMatch();
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        const a = list[i];
+        const b = list[j];
+        const d = dist(a, b);
+        const min = a.radius + b.radius;
+        if (d >= min + CONTACT_SLOP) {
+          a.contacts.delete(b.id);
+          b.contacts.delete(a.id);
+          continue;
+        }
+        if (d >= min) continue;
+        const ux = d > 0 ? (b.x - a.x) / d : 1;
+        const uy = d > 0 ? (b.y - a.y) / d : 0;
+        if (!a.contacts.has(b.id)) {
+          a.contacts.add(b.id);
+          b.contacts.add(a.id);
+          const closing = Math.max(0, (a.vx - b.vx) * ux + (a.vy - b.vy) * uy);
+          collisionSound({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, closing, [a.player, b.player]);
+        }
+        const push = (min - d) / 2;
+        a.x -= ux * push;
+        a.y -= uy * push;
+        b.x += ux * push;
+        b.y += uy * push;
+        clampToBounds(a);
+        clampToBounds(b);
+      }
+    }
   }
 
   function updateShrink() {
@@ -616,11 +734,12 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     if (winner !== null) round.scores[winner]++;
     round.matchOver = round.scores.some((s) => s >= cfg.ROUNDS_TO_WIN);
     setPhase("over");
+    const players = inMatch();
     lastResult = {
       t: "result",
       winner,
       truth: {
-        subs: subs.map((s) => ({ x: s.x, y: s.y, h: s.h })),
+        subs: players.map((s) => ({ x: s.x, y: s.y, h: s.h, player: s.player, hp: s.hp })),
         torpedoes: torpLog.map((l) => ({ owner: l.owner, path: l.path.map((p) => ({ ...p })) })),
         pings: pingLog.map((p) => ({ ...p })),
       },
@@ -634,16 +753,13 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
         rocks: rocks.map((r) => ({ id: r.id, kind: r.kind, x: r1(r.x), y: r1(r.y), r: r1(r.r) })),
       },
     };
-    push(0, lastResult);
-    push(1, lastResult);
+    for (const s of players) push(s.player, lastResult);
   }
 
-  function forfeit(loser) {
-    const winner = 1 - loser;
-    round.scores[winner] = Math.max(round.scores[winner], cfg.ROUNDS_TO_WIN - 1);
-    endRound(winner);
-    round.matchOver = true;
-    lastResult.matchOver = true;
+  /** Ends the round if at most one sub is left alive. */
+  function checkRoundOver() {
+    const alive = inMatch().filter((s) => s.hp > 0);
+    if (alive.length <= 1) endRound(alive.length === 1 ? alive[0].player : null);
   }
 
   const r1 = (v) => Math.round(v * 10) / 10;
@@ -655,7 +771,8 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     const t = r1(time - round.playStart);
     const frame = {
       t,
-      s: subs.map((s) => [r1(s.x), r1(s.y), Math.round(s.h * 100) / 100, s.hp]),
+      // [x, y, h, hp, seat] per sub in the match
+      s: inMatch().map((s) => [r1(s.x), r1(s.y), Math.round(s.h * 100) / 100, s.hp, s.player]),
       tp: torps.map((x) => [r1(x.x), r1(x.y), Math.round(x.h * 100) / 100, x.owner]),
       b: [r1(bounds.x0), r1(bounds.y0), r1(bounds.x1), r1(bounds.y1)],
     };
@@ -670,12 +787,13 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
   }
 
   function simulate() {
-    for (const s of subs) {
+    const players = inMatch();
+    for (const s of players) {
       s.cdPing = Math.max(0, s.cdPing - dt);
       s.cdTorp = Math.max(0, s.cdTorp - dt);
     }
     updateShrink();
-    for (const s of subs) moveSub(s, dt);
+    for (const s of players) moveSub(s, dt);
     separateSubs();
     // Fish ignore the shrinking edge: they swim over it freely instead of piling up.
     const arena = fullBounds(cfg);
@@ -685,44 +803,43 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     for (const e of others) e.update(dt, ctx);
     const kills = updateTorpedoes(dt);
     recordFrame();
-    if (kills.length > 0) {
-      for (const k of kills) subs[k.victim].hp = 0;
-      const dead = subs.filter((s) => s.hp <= 0).length;
-      endRound(dead === 2 ? null : kills[0].killer);
-    } else if (time - round.playStart >= ROUND_TIME - EPS) {
-      endRound(null);
-    }
+    for (const k of kills) subs[k.victim].hp = 0;
+    if (kills.length > 0) checkRoundOver();
+    else if (time - round.playStart >= ROUND_TIME - EPS) endRound(null);
   }
 
   function updatePhase() {
-    // A player gone too long forfeits the match.
+    const players = inMatch();
     if (round.phase === "countdown" || round.phase === "play") {
-      for (let i = 0; i < 2; i++) {
-        const c = conn[i];
-        if (!c.on && c.offSince !== null && time - c.offSince >= cfg.DISCONNECT_FORFEIT - EPS) {
-          if (!conn[1 - i].on) {
-            resetMatch();
-            setupRound();
-            setPhase("wait");
-          } else forfeit(i);
-          return;
-        }
+      // Everyone left: back to the lobby.
+      if (players.every((s) => gone(s.player))) {
+        toLobby();
+        return;
       }
+      // A player gone too long is out of the round (their sub sinks).
+      for (const s of players) {
+        const st = seats[s.player];
+        if (!st.on && st.offSince !== null && s.hp > 0 && time - st.offSince >= cfg.DISCONNECT_FORFEIT - EPS) s.hp = 0;
+      }
+      if (round.phase === "play") checkRoundOver();
+      // If only one player is left in the room, the match is theirs.
+      const stillHere = players.filter((s) => !gone(s.player));
+      if (round.phase === "over" && stillHere.length < 2) {
+        round.matchOver = true;
+        if (lastResult) lastResult.matchOver = true;
+      }
+      if (round.phase !== "countdown") return;
     }
     if (round.phase === "wait") {
-      if (conn[0].on && conn[1].on) startCountdown();
+      const here = seats.filter((st) => st.on);
+      if (here.length >= (cfg.MIN_PLAYERS ?? 2) && here.every((st) => st.ready)) startMatch();
     } else if (round.phase === "countdown") {
       if (time - round.phaseStart >= cfg.COUNTDOWN - EPS) setPhase("play");
     } else if (round.phase === "over") {
       if (time - round.phaseStart >= cfg.OVER_TIME - EPS) {
-        if (round.matchOver) {
-          resetMatch();
-          if (conn[0].on && conn[1].on) startCountdown();
-          else {
-            setupRound();
-            setPhase("wait");
-          }
-        } else {
+        const stillHere = players.filter((s) => !gone(s.player));
+        if (round.matchOver || stillHere.length < 2) toLobby();
+        else {
           round.n++;
           startCountdown();
         }
@@ -744,10 +861,16 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     // Room config goes out once a second, and right away after a change.
     const sendConfig = configDirty || tickN % cfg.TICK_HZ === 0;
     configDirty = false;
-    for (let i = 0; i < 2; i++) {
-      const st = buildState(i);
-      if (sendConfig) st.config = { ...overrides };
-      push(i, st);
+    // Lobby info: on every change and a few times a second.
+    const sendLobby = lobbyDirty || tickN % LOBBY_EVERY === 0;
+    lobbyDirty = false;
+    for (let i = 0; i < N; i++) {
+      const st = seats[i];
+      if (sendLobby && st.on) push(i, lobbyInfo(i)); // only a connected seat has anyone to tell
+      if (!st.inMatch || round.phase === "wait") continue;
+      const msg = buildState(i);
+      if (sendConfig) msg.config = { ...overrides };
+      push(i, msg);
     }
   }
 
@@ -757,22 +880,23 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     return {
       t: "full",
       time, // optional: sim clock, so a viewer can grow rings from rings[].t0
-      subs: subs.map((s) => ({ x: s.x, y: s.y, h: s.h, speed: s.speed, hp: s.hp })),
+      subs: inMatch().map((s) => ({ x: s.x, y: s.y, h: s.h, speed: s.speed, hp: s.hp, player: s.player })),
       torpedoes: torps.map((t) => ({ x: t.x, y: t.y, h: t.h, owner: t.owner })),
       fish: registry
         .all()
         .filter((e) => e.kind !== "sub" && e.alive)
-        .map((e) => ({ id: e.id, kind: e.kind, x: e.x, y: e.y, h: e.h })),
+        .map((e) => ({ id: e.id, kind: e.kind, x: e.x, y: e.y, h: e.h, ...(e.variant ? { variant: e.variant } : {}) })),
       rocks: rocks.map((r) => ({ ...r })),
       rings: rings.map((r) => ({ ...r })),
       echoesHeard: echoesHeard.map((e) => ({ player: e.player, x: e.x, y: e.y, age: time - e.at })),
       reflections: reflections.map((r) => ({ ...r })),
       config: { ...overrides },
+      lobby: lobbyInfo(null),
       round: roundInfo(),
     };
   }
 
-  // Round 1's map exists from the start, so the waiting room already has spawns.
+  // Round 1's map exists from the start, so the room already has rocks and fish.
   setupRound();
 
   const sim = {
@@ -797,6 +921,9 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     get lastResult() {
       return lastResult;
     },
+    get seatCount() {
+      return N;
+    },
     tick,
     ping,
     fire,
@@ -808,24 +935,44 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
       s.thrust = clampAxis(inp.thrust);
     },
     setConnected(i, on) {
-      const c = conn[i];
-      if (!c) return;
-      c.on = !!on;
-      c.offSince = on ? null : time;
+      const st = seats[i];
+      if (!st) return;
+      st.on = !!on;
+      st.offSince = on ? null : time;
       if (!on) {
+        st.ready = false;
         subs[i].turn = 0;
         subs[i].thrust = 0;
       }
+      lobbyDirty = true;
+    },
+    /** Lobby: a connected seat says it is (or is no longer) ready to play. */
+    setReady(i, ready) {
+      const st = seats[i];
+      if (!st || !st.on || round.phase !== "wait") return false;
+      st.ready = !!ready;
+      lobbyDirty = true;
+      return true;
     },
     isConnected(i) {
-      return conn[i].on;
+      return !!seats[i]?.on;
+    },
+    isInMatch(i) {
+      return !!seats[i]?.inMatch;
+    },
+    lobby(you = null) {
+      return lobbyInfo(you);
     },
     messagesFor(i) {
       const q = outbox[i];
-      return q.splice(0, q.length);
+      return q ? q.splice(0, q.length) : [];
     },
-    /** Deterministic test setup. Starts a play phase with exactly what is given. */
+    /**
+     * Deterministic test setup. Starts a play phase with exactly what is given:
+     * seat k plays with subs[k] (pass null to leave a seat out).
+     */
     debugPlace({ subs: ss = [], rocks: rs = [], fish = [], bounds: b } = {}) {
+      seats.forEach((st, i) => (st.inMatch = !!ss[i]));
       resetDynamic();
       if (b) bounds = { ...b };
       ss.forEach((p, i) => p && placeSub(subs[i], p));
@@ -853,7 +1000,7 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     },
     /** Live config change (debug sliders). Unknown keys throw. */
     setConfig(o) {
-      // TICK_HZ is fixed at creation; everything else applies on the next tick.
+      // TICK_HZ and MAX_PLAYERS are fixed at creation; everything else applies on the next tick.
       cfg = withOverrides(o, cfg);
       overrides = { ...overrides, ...o };
       configDirty = true;
@@ -871,6 +1018,9 @@ export function createSim({ seed = 1, config = CONFIG, connected = [false, false
     debug: {
       get subs() {
         return subs;
+      },
+      get seats() {
+        return seats;
       },
       get rocks() {
         return rocks;
