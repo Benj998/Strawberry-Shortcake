@@ -79,7 +79,11 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .hud-banner.on { opacity: 1; }
 .hud-banner.countdown { font-size: clamp(60px, 18vmin, 160px); font-weight: 700; color: rgba(200, 240, 255, 0.9); }
 .hud-banner.wait, .hud-banner.connecting, .hud-banner.sunk { font-size: 1.8em; padding: 0.4em 1.2em; background: var(--glass); border: 1px solid var(--line); border-radius: var(--radius); }
-.hud-banner.sunk { color: var(--bad); }
+/* Sunk: a slim bar at the top (under the gear), so the spectator view below stays clear. */
+.hud-banner.sunk {
+  color: var(--bad); top: calc(var(--gap) + 1.6em + 52px); transform: translateX(-50%);
+  font-size: 1.15em; padding: 0.3em 1em; white-space: nowrap;
+}
 
 .hud-edge {
   position: absolute; left: 50%; bottom: calc(var(--gap) * 4 + 4em); transform: translateX(-50%);
