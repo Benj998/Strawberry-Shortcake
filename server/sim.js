@@ -278,11 +278,19 @@ export function createSim({ seed = 1, config = CONFIG, connected = [] } = {}) {
     lobbyDirty = true;
   }
 
-  /** A sunk sub is gone for everyone else: no echo, no sighting, no collisions. */
-  function sink(s) {
+  let recentSunk = []; // {victim, killer, at}: for the spectator stream (a few seconds)
+
+  /**
+   * A sunk sub is gone for everyone else: no echo, no sighting, no collisions.
+   * Everyone in the room is told who sank whom (killer null: they left).
+   */
+  function sink(s, killer = null) {
     s.hp = 0;
     s.speed = s.vx = s.vy = 0;
     registry.remove(s);
+    const news = { t: "sunk", victim: s.player, killer };
+    seats.forEach((st, i) => st.on && push(i, news));
+    recentSunk.push({ victim: s.player, killer, at: time });
   }
 
   /** Lobby -> match: everyone connected and ready plays. Ready flags reset for next time. */
@@ -835,7 +843,7 @@ export function createSim({ seed = 1, config = CONFIG, connected = [] } = {}) {
     for (const e of others) e.update(dt, ctx);
     const kills = updateTorpedoes(dt);
     recordFrame();
-    for (const k of kills) sink(subs[k.victim]);
+    for (const k of kills) sink(subs[k.victim], k.killer);
     if (kills.length > 0) checkRoundOver();
     else if (time - round.playStart >= ROUND_TIME - EPS) endRound(null);
   }
@@ -891,6 +899,7 @@ export function createSim({ seed = 1, config = CONFIG, connected = [] } = {}) {
     rings = rings.filter((r) => time - r.t0 <= RING_KEEP);
     echoesHeard = echoesHeard.filter((e) => time - e.at <= ECHO_HEARD_KEEP);
     reflections = reflections.filter((r) => time - r.t0 <= RING_KEEP);
+    recentSunk = recentSunk.filter((e) => time - e.at <= 4);
     // Room config goes out once a second, and right away after a change.
     const sendConfig = configDirty || tickN % cfg.TICK_HZ === 0;
     configDirty = false;
@@ -927,6 +936,7 @@ export function createSim({ seed = 1, config = CONFIG, connected = [] } = {}) {
       reflections: reflections.map((r) => ({ ...r })),
       config: { ...overrides },
       lobby: lobbyInfo(null),
+      sunk: recentSunk.map((e) => ({ ...e })), // recent sinkings (spectators show each once, by `at`)
       round: roundInfo(),
     };
   }

@@ -68,6 +68,8 @@ export function createClient({ audio = silentAudio(), send = () => {}, cfg = CON
       state = dispatch(msg, audio, state, now);
       // You were just sunk: the boom plays once, on the alive -> dead transition.
       if (msg?.t === "state" && wasAlive && state.you && state.you.hp <= 0) callAudio(audio, "playDeath", []);
+      // Someone else went down: everyone hears the boom (the victim already heard theirs).
+      if (msg?.t === "sunk" && msg.victim !== state.myIndex) callAudio(audio, "playDeath", []);
     },
     onKeyDown(code, now = 0, repeat = false) {
       keys.add(code);

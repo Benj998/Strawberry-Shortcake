@@ -75,7 +75,7 @@ export function createSettings({ room, getConfig, root = document.body, onOpenCh
   panel.querySelector(".reset").addEventListener("click", async () => {
     try {
       const r = await fetch(`/api/config/reset?room=${encodeURIComponent(room)}`, { method: "POST" });
-      status.textContent = r.ok ? "reset" : "reset failed";
+      status.textContent = r.ok ? "" : "reset failed";
       for (const r2 of rows.values()) r2.editingUntil = 0;
     } catch {
       status.textContent = "server unreachable";

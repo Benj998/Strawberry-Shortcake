@@ -14,6 +14,9 @@ import { bearing, dist } from "../shared/math.js";
 import { AUDIO_API, HEARD_TO_AUDIO } from "../shared/audio-api.js";
 import { winnerText, scoreLine, matchSeats, namesFrom } from "./lib/lobby-model.js";
 
+/** How long a "X sunk Y" popup stays up. */
+export const NEWS_S = 4;
+
 /** How long an echo's flash stays on the minimap (it fades quickly). */
 export const ECHO_FLASH_S = 1.2;
 /** Brightness of an echo flash `age` seconds after it arrived: 1 -> 0, falling fast. */
@@ -31,6 +34,7 @@ export function initialState() {
     myIndex: null, // our seat (you.seat from the server; scores and colours are per seat)
     lobby: null, // the latest lobby message
     watch: null, // while you are sunk: the latest full-truth message, for the spectator view
+    news: [], // [{victim, killer, at}] recent sinkings, for the "X sunk Y" popups
     echoFlashes: [], // [{x, y, at}] recent echo points, for the minimap flash only
   };
 }
@@ -101,6 +105,11 @@ export function applyMessage(state, msg, now = 0) {
   if (msg.t === "result") {
     const myIndex = state.myIndex ?? guessMyIndex(msg, state.you);
     return { state: { ...state, result: msg, myIndex }, audioCalls: [] };
+  }
+
+  if (msg.t === "sunk") {
+    const news = [...state.news.filter((n) => now - n.at < NEWS_S), { victim: msg.victim, killer: msg.killer, at: now }];
+    return { state: { ...state, news }, audioCalls: [] };
   }
 
   if (msg.t === "lobby") {

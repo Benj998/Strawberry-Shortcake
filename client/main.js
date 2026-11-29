@@ -4,7 +4,8 @@
 
 import { CONFIG, withOverrides } from "../shared/config.js";
 import { wsUrl, parseConnectQuery, msgReady, msgName } from "../shared/protocol.js";
-import { lobbyView, winsLine, namesFrom, seatName } from "./lib/lobby-model.js";
+import { lobbyView, winsLine, namesFrom, seatName, sunkText } from "./lib/lobby-model.js";
+import { renderNews } from "./news.js";
 import { missingAudioExports } from "../shared/audio-api.js";
 import { createClient, silentAudio } from "./lib/client.js";
 import { GAME_KEYS } from "./lib/input.js";
@@ -278,6 +279,8 @@ function frame() {
   const state = client.state;
   renderLobby(lobbyView(state.lobby));
   const watching = renderWatch(state, now);
+  const names = namesFrom(state.lobby);
+  renderNews(document.getElementById("news"), state.news, now, (n) => sunkText(n, state.myIndex, names));
   const { W, H, dpr } = size;
   const t0 = performance.now();
 
