@@ -49,7 +49,7 @@ export function cooldownLabel(name, key, remaining) {
 export function hudModel(state, overlay, you, nearestEdge, now = 0, cfg = CONFIG) {
   const round = state.round;
   const out = { visible: !!you, bars: [], speed: null, score: null, timer: null, warnings: [], banner: null };
-  if (you) {
+  if (you && you.hp > 0) { // sunk: no cooldowns or speed to show while you watch
     out.bars = [
       { id: "ping", fill: 1 - cooldownFraction(you.cdPing, cfg.PING_COOLDOWN), ...cooldownLabel("PING", "Space", you.cdPing) },
       { id: "torp", fill: 1 - cooldownFraction(you.cdTorp, cfg.TORP_COOLDOWN), ...cooldownLabel("TORPEDO", "F", you.cdTorp) },

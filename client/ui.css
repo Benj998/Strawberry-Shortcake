@@ -44,7 +44,7 @@ button:hover { border-color: var(--accent); }
 button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* --- HUD ------------------------------------------------------------------- */
-.hud { position: fixed; inset: 0; pointer-events: none; }
+.hud { position: fixed; inset: 0; z-index: 3; pointer-events: none; } /* above the sunk spectator view (#watchview) */
 .hud-tr { position: absolute; top: var(--gap); right: var(--gap); padding: 0.5em 0.8em; text-align: right; max-width: 46vw; }
 .hud-round { font-size: 0.95em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hud-timer { font-size: 1.7em; letter-spacing: 0.05em; }
