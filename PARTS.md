@@ -59,6 +59,7 @@ client → server
   {t:"input", turn:-1|0|1, thrust:-1|0|1}
   {t:"ping"} | {t:"fire"}
   {t:"ready", ready:true|false}                          // lobby only
+  {t:"name", name}                                       // what to call me (server trims to 16 chars)
 
 server → player, 30 Hz while you are in the match
   {t:"state",
@@ -70,7 +71,10 @@ server → player, 30 Hz while you are in the match
   {t:"result", winner, truth:{subs:[...], torpedoes:[...], pings:[...]}}
 
 server → every connected seat, 5 Hz and on every change
-  {t:"lobby", you: seat|null, phase:"lobby"|"match", players:[{seat, ready, inMatch, connected}], min, max, scores}
+  {t:"lobby", you: seat|null, phase:"lobby"|"match", players:[{seat, name, wins, ready, inMatch, connected}], min, max, scores}
+
+server → a sunk player, 30 Hz until the round ends (as well as `state`)
+  {t:"full", ...the spectator message..., lobby:{...you: seat}, spectating: true}
 
 server → spectator, 30 Hz
   {t:"full", subs:[{x,y,h}], torpedoes:[...], fish:[...], rocks:[...],
@@ -98,6 +102,10 @@ Rules:
   - `heard {kind:"collision"}`: once per new contact (rock or another sub), strength from the impact speed; the subs involved hear it on their own hull too.
   - `TORP_ARM_DIST` is 0: a point-blank shot kills. The launcher is never hurt by its own torpedo.
   - The client keeps each echo's point for `ECHO_FLASH_S` (1.2 s) to flash it on the minimap as it arrives; that is the only place echoes are ever drawn.
+  - **Sunk subs are gone.** A sunk sub leaves the world for everyone else: no echoes off it, never in anyone's `visible`, no collisions. (`full.subs[]` still lists it with `hp: 0`, for spectators and the replay.)
+  - **Sunk players watch.** While the round goes on, a sunk player also gets the spectator stream (`full` with `spectating: true` and their own `lobby.you`); they are out of the round, so fog of war no longer applies to them. The client shows it as a top-down view under a "Sunk · watching the rest of the round" banner and drops it when the next round starts (`you.hp > 0` again). A `full` without `spectating` on the player page still means every seat was taken.
+  - **Names.** `{t:"name", name}` at any time; the server keeps letters, digits, spaces and `_.'!?-`, at most 16 characters, and clears the name when the seat empties (a reconnecting tab re-sends it). `lobby.players[].name` is the name, or `P1`-`P4` if none was set. Clients show names wherever a seat is named (lobby, HUD score line, win/lose card, replay, spectator).
+  - **Match wins.** `lobby.players[].wins` counts matches won by that name in this room, kept in memory for as long as the server runs (not saved). `full.lobby` carries the same list for spectators.
 - Reserved for the deferred decoy feature (do not use yet, do not reuse the names): `{t:"decoy"}`, `you.decoys`, `kind:"decoy"`.
 - `shared/protocol.js` holds the enums, message builders and validators (`validateClientMsg`, `validateState`, `validateResult`, `validateFull`, `validateServerMsg`). A's tests run every outgoing message through them, and B's tests run every fixture through them.
 - **URL layout:** both A's server and B's mock serve `client/` at `/`, `shared/` at `/shared/` and `fixtures/` at `/fixtures/`, using `shared/node/static.js`. Client code imports shared modules with relative paths (`../shared/config.js`).

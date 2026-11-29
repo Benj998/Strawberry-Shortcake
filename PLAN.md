@@ -2,7 +2,7 @@
 
 > **Splitting the work:** see `PARTS.md` for the three parallel parts (A server/sim, B client and first-person view, C spatial audio), the frozen contract between them, and the per-part test requirements.
 
-Two submarines hunt each other in the dark. You only ever see a few metres out of your own window. Everything beyond that reaches you as **sound**, and every sound is old: an echo tells you where the enemy *was*, not where they are.
+Up to four submarines hunt each other in the dark. You only ever see a few metres out of your own window. Everything beyond that reaches you as **sound**, and every sound tells you where things were: an echo tells you where the enemy *was*, not where they are.
 
 Theme: **Out of sync** (CamHack 2026). Judging: Concept 30% / Execution 50% / Presentation 20%. Demo is 3 minutes max, so the game must be understood in seconds.
 
@@ -84,6 +84,8 @@ sonar/
   | Fire torpedo (straight ahead only) | F |
 
 - **1 hit kills.** The last sub alive wins the round; first to 2 round wins takes the match. After a match (and its replay) everyone is back in the lobby, not straight into the next match.
+- **Sunk.** A sunk sub disappears for everyone else (no echo, no sighting, no collisions). Its player watches the rest of the round from a top-down spectator view, and is back in their window when the next round starts.
+- **Names and wins.** Players type a name in the lobby. The lobby keeps a count of matches won per player for as long as the server runs.
 - **First person only.** The screen is the view out of your window: mostly **black**. You see only what your ambient glow (30 units, all round) or forward lamp (100 units, ±35°) lights up. Anything further away is known only through spatial audio: direction from panning, distance from delay and loudness, motion from pitch.
 - **Global map (minimap):** a small corner map that shows the arena boundary (including the shrinking edge) and your own sub (position and heading). When an echo of **your** ping reaches you, a point flashes and quickly fades at where it came from. It never shows rocks, fish, the enemy or torpedoes.
 - **Ping** is omnidirectional. It goes out in all directions and you hear its echoes come back from wherever they bounced.
@@ -119,6 +121,8 @@ All numbers in one object. Everything below is a **starting guess to tune in pla
 | `TORP_RANGE` | 600 | |
 | `TORP_COOLDOWN` | 12 | s |
 | `TORP_ARM_DIST` | 0 (was 30) | No explosion within this distance of the launcher. 0: point-blank shots work |
+| `MAX_PLAYERS`, `MIN_PLAYERS` | 4, 2 | Seats per room; players needed (all Ready) to start a match |
+| `FISH_SCHOOLS`, `FISH_PER_SCHOOL` | [6, 9], [8, 13] | Was [3, 5], [6, 10]: more life in the water |
 | `TORP_BLAST` | 25 | Kill radius |
 | `SHRINK_START` | 60 | s |
 | `VIEW_AMBIENT` | 30 | Light radius all round |
@@ -208,7 +212,7 @@ On ping at time `t0` from emitter position `E` (velocity `Ve`), every reflector 
 
 ### 5.5 Fish, rocks, and the reflector registry
 - **Reflector registry (`entities.js`):** every moving thing that can return an echo or absorb a torpedo is an entry `{kind, R, radius, absorbsTorpedo, update(dt)}`. Pings, torpedo checks and the `visible` list iterate the registry, never a hard-coded list of kinds. Adding decoys later = one new kind plus a way to spawn it.
-- **Fish:** 3–5 schools of 6–10, wander with a slowly changing heading, bounce off walls. Radius about 3, `R = 0.4`, absorb torpedoes. Their echoes have small Doppler, so a moving school can be confused with a slow sub.
+- **Fish:** 6–9 schools of 8–13 (plus 1–2 slow, solitary angler fish), wander with a slowly changing heading, bounce off walls. Radius about 3, `R = 0.4`, absorb torpedoes. Their echoes have small Doppler, so a moving school can be confused with a slow sub.
 - **Rocks:** 8–12 circles of radius 20–60, mirrored across the arena centre. 1–2 wrecks, radius 50–80.
 - **Collision:** sub vs rock pushes the sub out, sets speed to 0, and sends `heard {kind:"collision"}` to the enemy.
 
@@ -224,7 +228,7 @@ Each tick, for each player, include entities (rocks, wrecks, fish, torpedoes, th
 
 ### 6.1 Main loop (main.js)
 - Connect, send inputs, keep `you`, `round`, `visible`.
-- Each `state` message: pass `visible` to the view, pass only `you` and `round.bounds` to the minimap, and pass every `echoes` and `heard` entry straight to audio (`dispatch`). Echoes are **not stored or drawn**.
+- Each `state` message: pass `visible` to the view, pass `you`, `round.bounds` and the recent echo points (kept 1.2 s, for the minimap flash) to the minimap, and pass every `echoes` and `heard` entry straight to audio (`dispatch`). Echoes are drawn nowhere else.
 - Each frame: `audio.setHeading(you.h)` so sounds stay anchored in the world while you turn.
 - No clock sync needed. Events arrive at the moment they should be perceived.
 
@@ -233,9 +237,10 @@ Each tick, for each player, include entities (rocks, wrecks, fish, torpedoes, th
 - For each `visible` item: `rel = atan2(dy,dx) − h`, `dist`. Skip if `|rel| > FOV/2` unless inside the ambient radius (then draw it clamped to the window edge, as a dim shape at the side). `x = centre + rel/FOV · width`, `size = k / dist`, `alpha = 1 − dist / lampRange`.
 - Shapes (original, simple):
   - **Sub:** dark elongated ellipse with a conning tower and a dim cabin light.
-  - **Fish:** small bright-edged ellipses, schooling.
-  - **Rock / wreck:** jagged polygons, seeded by id so they are stable.
-  - **Torpedo:** a thin cylinder with a dull red tail.
+  - **Fish:** fish-shaped (oval body, forked tail, dorsal fin), wiggling as they swim, in schools.
+  - **Angler fish:** a dark lumpy body, a toothed jaw and a glowing lure on a stalk.
+  - **Rock:** jagged polygons, seeded by id so they are stable. **Wreck:** a wooden shipwreck (listing hull, exposed ribs, masts, debris).
+  - **Torpedo:** a thin cylinder with a glowing tail. Your own carries a running light you can see through the murk all the way.
   - **Decoy (reserved):** placeholder buoy shape so the view does not break when the kind is added.
 - A fixed **crosshair** at the centre: this is exactly where a torpedo will go.
 - **Motion reference points** (so turning and moving are visible even when nothing is lit). All of these are anchored in the **world**, not the screen, so they slide across the window as you turn and stream past as you move:
@@ -285,8 +290,14 @@ Design rules:
 Only in phase `over`: a top-down picture of `result.truth` (both subs, torpedo paths, where each of your pings' echoes actually came from). This is the "aha" moment and the only time a player sees anything other than the boundary and themselves on a map. It disappears when the next countdown starts.
 
 ### 6.8 Spectator (spectate.html)
-- For the audience and projector only. Full truth: both subs, torpedoes, fish, rocks, rings expanding.
+- For the audience, the projector, and players who chose Spectate. Full truth: every sub (in its seat colour, labelled with its player's name), torpedoes, fish, rocks, rings expanding. Between matches the header shows the lobby and the match-win count, plus a "Join as a player" link.
+- A sunk player sees the same view, inside their own page, until the round ends.
 - For each player, the points their recent enemy echoes came from (`echoesHeard`), with a dotted line to where the enemy really is now, labelled with the age. This is the **demo view**: it makes the delay obvious in two seconds while the players themselves only have a window and their ears.
+
+### 6.9 Lobby, names and match wins
+- The same link for everyone: the start screen offers **Play** or **Spectate**. Play starts the audio, takes a seat and opens the lobby; nobody holds a seat until they choose Play.
+- The lobby lists everyone in their seat colour with their name, how many matches they have won, and whether they are ready. A **Your name** field sets your name (remembered by the browser). **Ready** (or Enter) toggles ready; the match starts when every connected player is ready (at least 2).
+- Someone who joins during a match sees "A match is in progress" and plays in the next one. If all four seats are taken they can only watch.
 
 ---
 
@@ -373,7 +384,7 @@ Run with `node tools/echo-test.js`. Each prints PASS or FAIL.
 
 Setup: 2 laptops for players with headphones, 1 laptop on the projector or screen running `/spectate`, a phone hotspot for networking.
 
-1. **0:00–0:20** — "You can only see a few metres. Everything else is sound, and every sound is old." Show a player's black window beside the spectator view.
+1. **0:00–0:20** — "You can only see a few metres. Everything else is sound, and every sound tells you where things were." Show a player's black window beside the spectator view.
 2. **0:20–1:20** — A judge plays a teammate with headphones. Point out: sharp pitch means it's approaching, a dry bright ping means they pinged you, the torpedo only goes where you point.
 3. **1:20–2:30** — Two players duel with the spectator view up. A torpedo hits empty water (aimed at an old echo), then a lead shot lands.
 4. **2:30–3:00** — The end-of-round reveal of true positions.
