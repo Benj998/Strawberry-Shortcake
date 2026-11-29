@@ -40,7 +40,7 @@ export const CONFIG = Object.freeze({
   TORP_SPEED_RATIO: 0.8, // keeps torpedoes slower than sound when C is turned down
   TORP_RANGE: 600,
   TORP_COOLDOWN: 12,
-  TORP_ARM_DIST: 30,
+  TORP_ARM_DIST: 0, // 0: a point-blank shot kills (the spec's 30 made close shots duds)
   TORP_BLAST: 25,
   TORP_NOISE_INTERVAL: 0.05, // heard {kind:"torpedo"} cadence (heard where the torpedo is now)
   TORP_NOISE_HISTORY: 2, // seconds of position history kept per torpedo
@@ -62,6 +62,8 @@ export const CONFIG = Object.freeze({
   REPLAY_FPS: 10, // replay frames recorded per second of play
   REPLAY_TARGET_S: 12, // the replay is sped up to fit about this long
   ROUNDS_TO_WIN: 2, // best of 3
+  MAX_PLAYERS: 4, // free-for-all: last sub alive wins the round
+  MIN_PLAYERS: 2, // a match starts when at least this many players are all Ready
   DISCONNECT_FORFEIT: 10, // seconds before a disconnected player forfeits
   SHRINK_START: 60,
   SHRINK_RATE: 5, // units/s per side

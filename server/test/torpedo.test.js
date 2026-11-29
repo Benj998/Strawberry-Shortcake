@@ -47,19 +47,33 @@ test("23. a torpedo within TORP_BLAST of the enemy kills them, ends the round, s
   assert.ok(result);
   assert.equal(result.winner, 0);
   assert.equal(sim.phase, "over");
-  assert.deepEqual(sim.scores, [1, 0]);
+  assert.deepEqual(sim.scores.slice(0, 2), [1, 0]);
+  assert.ok(sim.scores.slice(2).every((x) => x === 0), "one score per seat");
   assert.equal(sim.debug.subs[1].hp, 0);
   assert.equal(result.truth.torpedoes.length, 1);
   assert.ok(result.truth.torpedoes[0].path.length >= 2);
 });
 
-test("24. a torpedo detonating within TORP_ARM_DIST of its launcher kills nobody", () => {
-  const sim = placed({ subs: [{ x: 300, y: 400, h: 0 }, { x: 300 + cfg.SUB_RADIUS + 20, y: 400, h: 0 }] });
-  sim.fire(0);
-  run(sim, 1);
-  assert.equal(sim.debug.torpedoes.length, 0, "torpedo gone");
-  assert.equal(sim.debug.subs[1].hp, 1);
-  assert.equal(sim.phase, "play");
+test("24. a point-blank torpedo kills (TORP_ARM_DIST 0); the launcher is never hurt", () => {
+  // The enemy is almost touching the nose: the shot still counts.
+  const close = placed({ subs: [{ x: 300, y: 400, h: 0 }, { x: 300 + 2 * cfg.SUB_RADIUS + 2, y: 400, h: 0 }] });
+  close.fire(0);
+  run(close, 0.5);
+  assert.equal(close.debug.subs[1].hp, 0, "enemy sunk at point-blank range");
+  assert.equal(close.debug.subs[0].hp, 1, "launcher unharmed");
+  assert.equal(close.phase, "over");
+  assert.equal(close.lastResult.winner, 0);
+
+  // The arming distance is still a working setting if a room turns it back on.
+  const armed = placed(
+    { subs: [{ x: 300, y: 400, h: 0 }, { x: 300 + cfg.SUB_RADIUS + 20, y: 400, h: 0 }] },
+    { config: withOverrides({ TORP_ARM_DIST: 30 }, cfg) },
+  );
+  armed.fire(0);
+  run(armed, 1);
+  assert.equal(armed.debug.torpedoes.length, 0, "torpedo gone");
+  assert.equal(armed.debug.subs[1].hp, 1, "a dud inside TORP_ARM_DIST");
+  assert.equal(armed.phase, "play");
 });
 
 test("25. rocks and fish stop torpedoes and protect the enemy behind them", () => {

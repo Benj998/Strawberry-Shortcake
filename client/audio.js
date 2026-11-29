@@ -18,6 +18,9 @@ import {
   enemyPingParams,
   torpedoParams,
   thumpParams,
+  ownPingParams,
+  ambientSwell,
+  VOICE,
   listenerOrientation,
   createVoiceLimiter,
   echoVoiceSeconds,
@@ -29,7 +32,6 @@ let cfg = CONFIG; // replaced by setConfig() when the room's settings change
 
 const MASTER_LEVEL = 0.6; // headroom before the compressor
 const REVERB_RETURN = 0.8;
-const OWN_PING_LEVEL = 0.35;
 const DEATH_LEVEL = 0.9;
 const SILENT = 0.0001; // exponential ramps cannot reach 0
 const HEADING_SMOOTHING_S = 0.02; // time constant for listener turns (no zipper noise)
@@ -44,7 +46,8 @@ let noiseBuffer = null;
 let echoLimiter = null;
 let pendingEchoes = [];
 const echoVoices = new Map(); // limiter id -> stop()
-let torpedo = null; // the one persistent torpedo voice (see updateTorpedo)
+const torpedoes = new Map(); // torpedo id -> its persistent voice (see updateTorpedo)
+let ambient = null; // the music bed, see startAmbient
 let muted = false; // remembered so setMuted() before initAudio() still applies
 const stats = { echoesOffered: 0, echoesPlayed: 0, echoesStolen: 0 };
 
@@ -71,6 +74,7 @@ export async function initAudio() {
   placeListener(0, true);
   bus.mute.gain.value = muted ? 0 : 1;
   await ctx.resume();
+  startAmbient();
 }
 
 /**
@@ -133,25 +137,36 @@ export function playDeath() {
   playFor([boom, noise, thump], t, 2.7, [boomEnv, rumble, rumbleEnv, thumpEnv, out, wet]);
 }
 
-/** Your own ping going out: a short low thump plus a tone, centred (not panned). */
+/**
+ * Your own ping going out: ONE low, round "pong", centred, with a long roomy tail
+ * (see VOICE.ownPing). Deliberately unlike an enemy ping in pitch, rhythm and space.
+ */
 export function playOwnPing() {
   if (!ctx) return;
+  const p = ownPingParams(cfg);
   const t = ctx.currentTime;
-  const out = gainNode(OWN_PING_LEVEL);
-  out.connect(bus.dry);
+  const out = gainNode(p.gain);
+  const dry = gainNode(1 - p.reverbWet * 0.5);
+  const wet = gainNode(p.reverbWet);
+  out.connect(dry).connect(bus.dry);
+  out.connect(wet).connect(bus.wet);
 
   const thump = oscillator("sine", 150);
   sweep(thump.frequency, 150, 55, t, 0.18);
   const thumpEnv = gainNode(0);
-  envelope(thumpEnv.gain, 1, 0.004, 0.2, t);
+  envelope(thumpEnv.gain, p.thumpGain, 0.004, 0.2, t);
   thump.connect(thumpEnv).connect(out);
 
-  const tone = oscillator("sine", cfg.BASE_PITCH);
+  const tone = oscillator("sine", p.freqHz);
+  const partial = oscillator("sine", p.freqHz * 2);
+  const partialLevel = gainNode(p.partialGain);
   const toneEnv = gainNode(0);
-  envelope(toneEnv.gain, 0.5, 0.004, 0.35, t);
-  tone.connect(toneEnv).connect(out);
+  envelope(toneEnv.gain, 1, p.attackS, p.decayS, t);
+  tone.connect(toneEnv);
+  partial.connect(partialLevel).connect(toneEnv);
+  toneEnv.connect(out);
 
-  playFor([thump, tone], t, 0.4, [thumpEnv, toneEnv, out]);
+  playFor([thump, tone, partial], t, p.attackS + p.decayS, [thumpEnv, partialLevel, toneEnv, out, dry, wet]);
 }
 
 /**
@@ -166,7 +181,10 @@ export function playEcho(echo) {
   if (pendingEchoes.length === 1) queueMicrotask(flushEchoes);
 }
 
-/** The enemy's ping reaching you: bright, dry and sharp. */
+/**
+ * The enemy's ping reaching you: TWO short, high, bright chirps, dry, from where
+ * they pinged (see VOICE.enemyPing).
+ */
 export function playEnemyPing(heard) {
   if (!ctx) return;
   const p = enemyPingParams(heard, cfg);
@@ -176,10 +194,7 @@ export function playEnemyPing(heard) {
   const filter = ctx.createBiquadFilter();
   filter.type = "highpass";
   filter.frequency.value = p.highpassHz;
-
   const env = gainNode(0);
-  envelope(env.gain, p.gain, p.attackS, p.decayS, t);
-
   const triangle = oscillator("triangle", p.freqHz);
   const square = oscillator("square", p.freqHz);
   const squareLevel = gainNode(p.squareMix);
@@ -187,22 +202,38 @@ export function playEnemyPing(heard) {
   square.connect(squareLevel).connect(filter);
   filter.connect(env);
 
+  // Each chirp: a sharp attack, a slide up by p.sweep, and a quick decay.
+  env.gain.setValueAtTime(0, t);
+  for (let k = 0; k < p.pulses; k++) {
+    const at = t + k * (p.chirpS + p.gapS);
+    for (const osc of [triangle, square]) {
+      osc.frequency.setValueAtTime(p.freqHz, at);
+      osc.frequency.exponentialRampToValueAtTime(p.freqHz * p.sweep, at + p.chirpS);
+    }
+    env.gain.setValueAtTime(0, at);
+    env.gain.linearRampToValueAtTime(p.gain, at + p.attackS);
+    env.gain.exponentialRampToValueAtTime(SILENT, at + p.chirpS);
+  }
+
   const nodes = spatialise(env, p.pos, p.reverbWet);
-  playFor([triangle, square], t, p.attackS + p.decayS, [filter, env, squareLevel, ...nodes]);
+  const durationS = p.pulses * (p.chirpS + p.gapS);
+  playFor([triangle, square], t, durationS, [filter, env, squareLevel, ...nodes]);
 }
 
 /**
- * The enemy's torpedo, heard about every 100 ms while it runs. One persistent
- * whine follows each update (frequency, loudness, direction) and fades out
- * TORP_FADE seconds after the last one. The protocol carries no torpedo id,
- * and the enemy can only have one torpedo running at a time (its life is
- * shorter than the cooldown), so a single voice is enough.
+ * A torpedo, yours or theirs, heard every TORP_NOISE_INTERVAL while it runs. Each
+ * torpedo (by heard.id) has one persistent whoosh that follows its updates
+ * (frequency, loudness, direction) and fades out TORP_FADE seconds after its last one.
  */
 export function updateTorpedo(heard) {
   if (!ctx) return;
   const p = torpedoParams(heard, cfg);
   const t = ctx.currentTime;
-  if (!torpedo) torpedo = startTorpedoVoice(p);
+  let torpedo = torpedoes.get(p.key);
+  if (!torpedo) {
+    torpedo = startTorpedoVoice(p);
+    torpedoes.set(p.key, torpedo);
+  }
 
   glide(torpedo.whoosh.frequency, p.whooshHz, t, TORPEDO_SMOOTHING_S);
   glide(torpedo.rush.frequency, p.rushHz, t, TORPEDO_SMOOTHING_S);
@@ -215,7 +246,7 @@ export function updateTorpedo(heard) {
   level.setTargetAtTime(0, t + cfg.TORP_FADE, 0.06); // cancelled by the next update
 
   clearTimeout(torpedo.cleanupTimer);
-  torpedo.cleanupTimer = setTimeout(stopTorpedoVoice, (cfg.TORP_FADE + 1) * 1000);
+  torpedo.cleanupTimer = setTimeout(() => stopTorpedoVoice(p.key), (cfg.TORP_FADE + 1) * 1000);
 }
 
 /** The enemy firing a torpedo: a long low thump with a noise whoosh. */
@@ -235,7 +266,9 @@ export function getStats() {
   return {
     state: ctx ? ctx.state : "uninitialised",
     activeEchoVoices: echoVoices.size,
-    torpedoSounding: torpedo !== null,
+    torpedoSounding: torpedoes.size > 0,
+    torpedoVoices: torpedoes.size,
+    ambient: ambient !== null,
     ...stats,
   };
 }
@@ -347,11 +380,79 @@ function startTorpedoVoice(p) {
   return { sources: [noiseA, noiseB, flutter], whoosh, rush, flutterGain, nodes: [whoosh, rush, rushLevel, flutterGain, level, panner], level, panner, cleanupTimer: null };
 }
 
-function stopTorpedoVoice() {
+function stopTorpedoVoice(key) {
+  const torpedo = torpedoes.get(key);
   if (!torpedo) return;
   for (const s of torpedo.sources) s.stop();
   for (const node of [...torpedo.sources, ...torpedo.nodes]) node.disconnect();
-  torpedo = null;
+  torpedoes.delete(key);
+}
+
+// --- Ambient music ---------------------------------------------------------------------
+
+/**
+ * The always-on music bed (VOICE.ambient): a dark, breathing drone of low tones
+ * with an uneasy minor second, plus a slow low swell rising out of it every so
+ * often. It goes through the mute bus (so Mute silences it) but not through a
+ * panner: it is the sea, not a thing in it.
+ */
+function startAmbient() {
+  if (ambient) return;
+  const a = VOICE.ambient;
+  const t = ctx.currentTime;
+  const out = gainNode(0);
+  out.gain.setTargetAtTime(a.level, t, 3); // fades in over a few seconds after the dive
+  out.connect(bus.dry);
+  const wet = gainNode(0.5);
+  out.connect(wet).connect(bus.wet);
+
+  const filter = ctx.createBiquadFilter();
+  filter.type = "lowpass";
+  filter.frequency.value = a.cutoffHz;
+  filter.Q.value = 0.8;
+  filter.connect(out);
+  const lfo = oscillator("sine", a.lfoHz);
+  const lfoDepth = gainNode(a.cutoffHz * 0.4);
+  lfo.connect(lfoDepth).connect(filter.frequency);
+
+  // Each drone tone is two slightly detuned oscillators, one per side, so it slowly beats and moves.
+  const sources = [lfo];
+  a.droneHz.forEach((hz, k) => {
+    for (const [detune, side] of [[-4, -0.6], [4, 0.6]]) {
+      const osc = oscillator(k === 0 ? "sine" : "triangle", hz);
+      osc.detune.value = detune;
+      const level = gainNode(a.droneGains[k] * 0.5);
+      const pan = ctx.createStereoPanner();
+      pan.pan.value = side;
+      osc.connect(level).connect(pan).connect(filter);
+      sources.push(osc);
+    }
+  });
+  for (const s of sources) s.start(t);
+
+  ambient = { out, filter, sources, timer: null };
+  scheduleSwell();
+}
+
+function scheduleSwell() {
+  const s = ambientSwell(Math.random);
+  ambient.timer = setTimeout(() => {
+    if (!ambient) return;
+    const t = ctx.currentTime;
+    const osc = oscillator("sine", s.fromHz);
+    sweep(osc.frequency, s.fromHz, s.toHz, t, s.durS);
+    const env = gainNode(0);
+    env.gain.setValueAtTime(0, t);
+    env.gain.linearRampToValueAtTime(0.6, t + s.durS * 0.4); // slow rise...
+    env.gain.linearRampToValueAtTime(0, t + s.durS); // ...and a long fall
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = s.pan;
+    osc.connect(env).connect(pan).connect(ambient.filter);
+    osc.start(t);
+    osc.stop(t + s.durS + 0.1);
+    osc.onended = () => [osc, env, pan].forEach((n) => n.disconnect());
+    scheduleSwell();
+  }, s.delayS * 1000);
 }
 
 // --- Launch and collision ------------------------------------------------------------

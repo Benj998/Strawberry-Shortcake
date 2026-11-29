@@ -20,13 +20,32 @@
     <button id="mute" hidden>Sound on</button>
     <div id="intro">
       <h1>SONAR</h1>
-      <p>Two submarines, one dark arena. Your lamp lights a few metres; everything else is sound, and every sound is old.</p>
+      <p>Up to four submarines, one dark arena, last sub afloat wins. Your lamp lights a few metres; everything else is sound, and every sound is old.</p>
       <p>
         <kbd>A</kbd>/<kbd>D</kbd> turn &nbsp; <kbd>W</kbd>/<kbd>S</kbd> forward / reverse (let go to coast to a stop)<br />
         <kbd>Space</kbd> ping &nbsp; <kbd>F</kbd> torpedo (straight ahead, along the crosshair) &nbsp; <kbd>Esc</kbd> settings
       </p>
-      <p>Echoes come back from where things <em>were</em>. A rising pitch means it is coming toward you. Headphones on.</p>
-      <button id="dive">Click to dive</button>
+      <div class="pings">
+        <div><b>Your ping</b> One low, round <i>pong</i> in the middle of your head, ringing out into the water. Its echoes come back
+          softer, from the direction of whatever it hit, and show for a moment on your map. They tell you where things <em>were</em>.</div>
+        <div><b>Their ping</b> Two short, high, bright chirps from one side, with no ring to them. Someone just pinged, over there,
+          and now they know where you were.</div>
+      </div>
+      <p>Headphones on.</p>
+      <div class="choose">
+        <button id="dive">Play</button>
+        <button id="watch">Spectate</button>
+      </div>
+    </div>
+    <div id="lobby" class="panel" hidden>
+      <h2 class="lobby-title"></h2>
+      <p class="lobby-note"></p>
+      <ul class="lobby-players"></ul>
+      <p class="lobby-hint"></p>
+      <div class="lobby-actions">
+        <button id="ready">Ready</button>
+        <button id="spectate">Watch as spectator</button>
+      </div>
     </div>
     <script type="module" src="main.js"></script>
   </body>

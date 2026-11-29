@@ -55,6 +55,8 @@ test("19. over a minute of random play, the enemy's position never leaks", () =>
   const sim = createSim({ seed: 42, config: cfg });
   sim.setConnected(0, true);
   sim.setConnected(1, true);
+  sim.setReady(0, true); // the lobby starts a match once everyone is ready
+  sim.setReady(1, true);
   const R = rng(99);
   let checked = 0;
   let visibleEnemy = 0;
@@ -81,6 +83,10 @@ test("19. over a minute of random play, the enemy's position never leaks", () =>
         checked++;
         if (m.t === "result") {
           walk({ ...m, truth: null }, "result");
+          continue;
+        }
+        if (m.t === "lobby") {
+          walk(m, "lobby"); // who is ready, never where anyone is
           continue;
         }
         const { you, round, visible, echoes, heard, ...rest } = m;

@@ -6,7 +6,7 @@ import * as THREE from "three";
 import { CONFIG } from "../../shared/config.js";
 import { snowField, updateSnow, SNOW_RADIUS } from "../lib/refs.js";
 import { createFader, fpvModel } from "../lib/scene-model.js";
-import { createWorld } from "./world.js";
+import { createWorld, PLAYER_COLORS, HOSTILE_COLOR } from "./world.js";
 
 const EYE = 7; // camera height above the seabed
 const DEG = Math.PI / 180;
@@ -98,14 +98,18 @@ export function createFpv(canvas, cfg = CONFIG) {
     for (const { item, alpha } of model.items) {
       if (item.kind === "rock" || item.kind === "wreck") rocks.push({ ...item, alpha });
       else if (item.kind === "fish") fish.push({ ...item, alpha });
-      else if (item.kind === "sub") subs.push({ ...item, player: 0, hp: 1, alpha });
-      else if (item.kind === "torpedo") torps.push({ ...item, owner: 1, alpha });
+      else if (item.kind === "sub") subs.push({ ...item, player: item.player ?? 1, hp: 1, alpha });
+      else if (item.kind === "torpedo") {
+        // Yours in your colour with its running light; anyone else's in hostile red.
+        const color = item.mine ? PLAYER_COLORS[state.myIndex ?? 0] : HOSTILE_COLOR;
+        torps.push({ ...item, color, alpha });
+      }
       else fish.push({ ...item, alpha }); // unknown/reserved kinds: a small shape, never a crash
     }
     world.syncRocks(rocks);
     world.syncFish(fish, now);
-    // The other sub, recoloured as "them".
-    world.syncSubs(subs.slice(0, 1).map((s) => ({ ...s, player: 1 })), now);
+    // Other subs in the light, each in its seat's colour.
+    world.syncSubs(subs, now);
     world.syncTorps(torps);
     world.syncRings([], []);
     const alpha = {};

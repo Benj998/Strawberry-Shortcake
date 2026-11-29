@@ -8,11 +8,14 @@ export function ageLabel(age) {
 }
 
 /**
- * One echo-to-truth line. `echo` = {player, x, y, age}; the enemy of `player`
- * is subs[1 - player]. Returns {player, x0, y0, x1, y1, label} or null.
+ * One echo-to-truth line. `echo` = {player, x, y, age}: an echo off a sub that
+ * `player` heard. The line goes to where that sub really is now (the nearest
+ * other sub to the echo point). Returns {player, x0, y0, x1, y1, label} or null.
  */
 export function echoLine(echo, subs) {
-  const enemy = subs?.[1 - echo.player];
+  // The sub the echo came off: in a free-for-all, the nearest other sub to the echo point.
+  const others = (subs ?? []).map((s, i) => ({ ...s, player: s.player ?? i })).filter((s) => s.player !== echo.player);
+  const enemy = others.sort((a, b) => Math.hypot(a.x - echo.x, a.y - echo.y) - Math.hypot(b.x - echo.x, b.y - echo.y))[0];
   if (!enemy) return null;
   return { player: echo.player, x0: echo.x, y0: echo.y, x1: enemy.x, y1: enemy.y, label: ageLabel(echo.age) };
 }

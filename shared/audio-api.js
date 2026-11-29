@@ -15,7 +15,7 @@ export const AUDIO_API = Object.freeze({
   playOwnPing: [],
   playEcho: ["bearing", "strength", "pitch"],
   playEnemyPing: ["bearing", "strength", "pitch"],
-  updateTorpedo: ["bearing", "strength", "pitch"], // repeatedly while heard
+  updateTorpedo: ["bearing", "strength", "pitch", "id"], // repeatedly while heard; id tells torpedoes apart (yours and theirs)
   playLaunch: ["bearing", "strength"],
   playCollision: ["bearing", "strength"],
 });

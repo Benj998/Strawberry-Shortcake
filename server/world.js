@@ -18,7 +18,7 @@ export function mirrorPoint(cfg, p) {
 }
 
 /**
- * Returns { rocks: [{id, kind:"rock"|"wreck", x, y, r}], spawns: [{x,y,h},{x,y,h}],
+ * Returns { rocks: [{id, kind:"rock"|"wreck", x, y, r}], spawns: [{x,y,h} x 4] (0/1 and 2/3 are mirror twins),
  *           schools: [{x, y, h, n}] }.
  */
 export function generateMap(seed, cfg) {
@@ -31,7 +31,11 @@ export function generateMap(seed, cfg) {
   const sy = cy + (rand() - 0.5) * H * 0.4;
   const s0 = { x: 120, y: sy, h: 0 };
   const m0 = mirrorPoint(cfg, s0);
-  const spawns = [s0, { x: m0.x, y: m0.y, h: Math.PI }];
+  // Spawns 0 and 1 face each other across the arena (a duel uses these). Spawns 2
+  // and 3 (top and bottom, also mirror twins) are added for a 3-4 player free-for-all.
+  const s2 = { x: cx + (sy - cy) * 0.5, y: 90, h: Math.PI / 2 };
+  const m2 = mirrorPoint(cfg, s2);
+  const spawns = [s0, { x: m0.x, y: m0.y, h: Math.PI }, s2, { x: m2.x, y: m2.y, h: -Math.PI / 2 }];
 
   const rocks = [];
   let nid = 1;

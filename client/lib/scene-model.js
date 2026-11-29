@@ -109,9 +109,9 @@ export function ringsAt(events, t, C, maxR = MAX_RING_R) {
 export function liveFrame(full, C) {
   const t = full.time ?? 0;
   return {
-    subs: (full.subs ?? []).map((s) => ({ x: s.x, y: s.y, h: s.h, hp: s.hp ?? 1 })),
+    subs: (full.subs ?? []).map((s, i) => ({ x: s.x, y: s.y, h: s.h, hp: s.hp ?? 1, player: s.player ?? i })),
     torpedoes: (full.torpedoes ?? []).map((x) => ({ x: x.x, y: x.y, h: x.h ?? 0, owner: x.owner })),
-    fish: (full.fish ?? []).map((f) => ({ x: f.x, y: f.y, h: f.h ?? 0 })),
+    fish: (full.fish ?? []).map((f) => ({ x: f.x, y: f.y, h: f.h ?? 0, id: f.id, variant: f.variant })),
     rocks: full.rocks ?? [],
     bounds: full.round?.bounds ?? null,
     rings: ringsAt(full.rings, t, C),
@@ -161,9 +161,10 @@ export function replayFrameAt(replay, t, C = replay?.C ?? 400) {
   const a = frames[i];
   const b = frames[Math.min(i + 1, frames.length - 1)];
   const k = b.t > a.t ? clamp((t - a.t) / (b.t - a.t), 0, 1) : 0;
+  // Frames hold [x, y, h, hp, seat] per sub in the match (older replays: no seat).
   const subs = a.s.map((s, j) => {
     const n = b.s[j] ?? s;
-    return { x: lerp(s[0], n[0], k), y: lerp(s[1], n[1], k), h: lerpAngle(s[2], n[2], k), hp: s[3] };
+    return { x: lerp(s[0], n[0], k), y: lerp(s[1], n[1], k), h: lerpAngle(s[2], n[2], k), hp: s[3], player: s[4] ?? j };
   });
   let fi = i;
   while (fi > 0 && !frames[fi].f) fi--;

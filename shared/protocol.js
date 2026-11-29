@@ -20,8 +20,8 @@ export const RESERVED = Object.freeze({
   visibleKinds: ["decoy"],
 });
 
-export const CLIENT_TYPES = Object.freeze(["input", "ping", "fire"]);
-export const SERVER_TYPES = Object.freeze(["state", "result", "full"]);
+export const CLIENT_TYPES = Object.freeze(["input", "ping", "fire", "ready"]);
+export const SERVER_TYPES = Object.freeze(["state", "result", "full", "lobby"]);
 
 // --- Controls (PARTS.md 1.2): exactly four actions ---
 // Keys are KeyboardEvent.code values, so the layout does not matter.
@@ -38,6 +38,8 @@ export const KEY_BINDINGS = Object.freeze({
 export const msgInput = (turn, thrust) => ({ t: "input", turn, thrust });
 export const msgPing = () => ({ t: "ping" });
 export const msgFire = () => ({ t: "fire" });
+/** Lobby: "I am ready to start the next match" (or not). */
+export const msgReady = (ready = true) => ({ t: "ready", ready: !!ready });
 
 // --- Connection URL ---
 /** Builds the ws URL path+query. `host` like "localhost:3000". */
@@ -92,6 +94,7 @@ export function validateClientMsg(m) {
     if (![-1, 0, 1].includes(m.turn)) errs.push("input.turn must be -1, 0 or 1");
     if (![-1, 0, 1].includes(m.thrust)) errs.push("input.thrust must be -1, 0 or 1");
   }
+  if (m.t === "ready" && typeof m.ready !== "boolean") errs.push("ready.ready must be true or false");
   return errs;
 }
 
@@ -99,8 +102,9 @@ export function validateRound(r, path = "round") {
   const errs = [];
   if (!isObj(r)) return [`${path} must be an object`];
   need(errs, r, path, ["n", "timeLeft", "shrink"]);
-  if (!Array.isArray(r.scores) || r.scores.length !== 2 || !r.scores.every(isNum))
-    errs.push(`${path}.scores must be [a, b]`);
+  // One score per seat: 2 for a duel, up to MAX_PLAYERS (4) for a free-for-all.
+  if (!Array.isArray(r.scores) || r.scores.length < 2 || r.scores.length > 4 || !r.scores.every(isNum))
+    errs.push(`${path}.scores must be one number per seat (2-4)`);
   if (!PHASES.includes(r.phase)) errs.push(`${path}.phase invalid: ${r.phase}`);
   if (!isObj(r.bounds)) errs.push(`${path}.bounds must be an object`);
   else {
@@ -167,11 +171,31 @@ export function validateFull(m) {
   return errs;
 }
 
+/**
+ * Validate a `lobby` message: who is in the room and who is ready.
+ *   {t:"lobby", you: seat|null, phase:"lobby"|"match", players:[{seat, ready, inMatch, connected}],
+ *    min, max, scores}
+ * `you` is null when every seat is taken (you are watching).
+ */
+export function validateLobby(m) {
+  const errs = [];
+  if (!isObj(m) || m.t !== "lobby") return ['lobby.t must be "lobby"'];
+  if (!(m.you === null || isNum(m.you))) errs.push("lobby.you must be a seat number or null");
+  if (!["lobby", "match"].includes(m.phase)) errs.push(`lobby.phase invalid: ${m.phase}`);
+  need(errs, m, "lobby", ["min", "max"]);
+  list(errs, m.players, "lobby.players", (p, path) => {
+    need(errs, p, path, ["seat"]);
+    for (const k of ["ready", "inMatch", "connected"]) if (typeof p[k] !== "boolean") errs.push(`${path}.${k} must be boolean`);
+  });
+  return errs;
+}
+
 /** Validate any server -> client message by its type. */
 export function validateServerMsg(m, cfg) {
   if (!isObj(m)) return ["message must be an object"];
   if (m.t === "state") return validateState(m, cfg);
   if (m.t === "result") return validateResult(m);
   if (m.t === "full") return validateFull(m);
+  if (m.t === "lobby") return validateLobby(m);
   return [`unknown server type ${JSON.stringify(m.t)}`];
 }

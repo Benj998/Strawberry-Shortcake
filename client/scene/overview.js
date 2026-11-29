@@ -50,9 +50,9 @@ export function createOverview(canvas, { interactive = true, labels = null, cfg 
   controls.maxDistance = 3500;
   controls.enabled = interactive;
 
-  // P1 / P2 name tags, as DOM elements over the canvas.
+  // P1-P4 name tags, as DOM elements over the canvas.
   const tags = labels
-    ? [0, 1].map((i) => {
+    ? PLAYER_COLORS.map((_, i) => {
         const el = document.createElement("div");
         el.className = `tag p${i}`;
         el.textContent = `P${i + 1}`;
@@ -93,7 +93,7 @@ export function createOverview(canvas, { interactive = true, labels = null, cfg 
       world.syncRocks(frame.rocks.map((r) => ({ ...r })));
       world.syncFish(frame.fish, now);
       world.syncSubs(
-        frame.subs.map((s, i) => ({ ...s, player: i })),
+        frame.subs.map((s, i) => ({ ...s, player: s.player ?? i })),
         now,
         { range: liveCfg.VIEW_LAMP_RANGE, fov: liveCfg.VIEW_FOV },
       );
@@ -110,7 +110,7 @@ export function createOverview(canvas, { interactive = true, labels = null, cfg 
     // Name tags follow the subs on screen.
     const rect = canvas.getBoundingClientRect();
     tags.forEach((el, i) => {
-      const s = frame?.subs?.[i];
+      const s = frame?.subs?.find((x, k) => (x.player ?? k) === i);
       if (!s) {
         el.style.display = "none";
         return;

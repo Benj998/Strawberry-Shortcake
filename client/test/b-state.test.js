@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { CONFIG } from "../../shared/config.js";
 import { createAudioSpy } from "../../shared/audio-api.js";
-import { applyMessage, initialState, overlayFor, outcomeFor, OUTCOME_HOLD_S } from "../state.js";
+import { applyMessage, initialState, overlayFor, outcomeFor, OUTCOME_HOLD_S, ECHO_FLASH_S, echoFlashAlpha } from "../state.js";
 import { dispatch, createClient } from "../lib/client.js";
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`../../fixtures/${name}`, import.meta.url), "utf8"));
@@ -21,7 +21,7 @@ const stateMsg = (over = {}) => ({
   ...over,
 });
 
-test("1. reducer: state.play.json updates you and visible, one playEcho + one playEnemyPing, keeps no echoes", () => {
+test("1. reducer: state.play.json updates you and visible, one playEcho + one playEnemyPing; echoes kept only as brief minimap flashes", () => {
   const msg = fixture("state.play.json");
   const { state, audioCalls } = applyMessage(initialState(), msg);
   assert.deepEqual(state.you, msg.you);
@@ -30,9 +30,16 @@ test("1. reducer: state.play.json updates you and visible, one playEcho + one pl
   assert.equal(audioCalls.filter((c) => c.fn === "playEcho").length, 1);
   assert.equal(audioCalls.filter((c) => c.fn === "playEnemyPing").length, 1);
   assert.equal(audioCalls.length, 2);
-  const json = JSON.stringify(state);
-  assert.ok(!/echo|heard|blip/i.test(json), "state must not store echoes, heard events or blips");
-  for (const e of msg.echoes) assert.ok(!json.includes(String(e.x)), "echo position must not be stored");
+  // The only memory of an echo: its point, for the minimap flash, gone after ECHO_FLASH_S.
+  assert.deepEqual(state.echoFlashes, msg.echoes.map((e) => ({ x: e.x, y: e.y, at: 0 })));
+  const { echoFlashes, ...rest } = state;
+  const json = JSON.stringify(rest);
+  assert.ok(!/echo|heard|blip/i.test(json), "nothing else stores echoes, heard events or blips");
+  for (const e of msg.echoes) assert.ok(!json.includes(String(e.x)), "echo position stored nowhere else");
+  const later = applyMessage(state, { ...msg, echoes: [], heard: [] }, ECHO_FLASH_S + 0.01).state;
+  assert.deepEqual(later.echoFlashes, [], "flashes expire");
+  assert.equal(echoFlashAlpha(0), 1);
+  assert.ok(echoFlashAlpha(0.6) < 0.5 && echoFlashAlpha(ECHO_FLASH_S) === 0, "fades fairly quickly");
 });
 
 test("2. dispatch converts echoes to absolute bearings and passes heard bearings through", () => {
@@ -106,14 +113,14 @@ test("3. setHeading is called every frame with you.h", () => {
   assert.equal(spy.callsTo("setHeading").at(-1)[0], -0.5);
 });
 
-test("4. phase changes drive the overlay: wait, countdown 3, over shows reveal, next countdown hides it", () => {
+test("4. phase changes drive the overlay: wait (lobby), countdown 3, over shows reveal, next countdown hides it", () => {
   let s = initialState();
   assert.equal(overlayFor(s, 0).kind, "connecting");
   const at = (phase, now) => {
     s = applyMessage(s, stateMsg({ round: { ...baseRound, phase } }), now).state;
     return overlayFor(s, now);
   };
-  assert.equal(at("wait", 0).kind, "wait");
+  assert.equal(at("wait", 0).kind, "lobby", "between matches the lobby panel shows");
   const cd = at("countdown", 1);
   assert.equal(cd.kind, "countdown");
   assert.equal(cd.text, "3");
@@ -187,13 +194,13 @@ test("YOU WIN / YOU LOSE shows for the first 2 s of the round's end, then gives 
   };
   const win = at(0);
   assert.equal(win.myIndex, 0);
-  assert.deepEqual(outcomeFor(win, 10.5), { kind: "win", title: "YOU WIN", detail: "Round 1 · 1 – 0" });
+  assert.deepEqual(outcomeFor(win, 10.5), { kind: "win", title: "YOU WIN", detail: "Round 1 · YOU 1 · P2 0" });
   assert.equal(outcomeFor(win, 10 + OUTCOME_HOLD_S), null, "gone after 2 s");
   const lose = at(1, { scores: [0, 1] });
   assert.equal(outcomeFor(lose, 11).title, "YOU LOSE");
-  assert.equal(outcomeFor(lose, 11).detail, "Round 1 · 0 – 1", "score from my side");
+  assert.equal(outcomeFor(lose, 11).detail, "P2 won the round · YOU 0 · P2 1", "who won, and the score from my side");
   assert.equal(outcomeFor(at(null), 11).kind, "draw");
-  assert.equal(outcomeFor(at(0, { matchOver: true, scores: [2, 1] }), 11).detail, "Match won · 2 – 1");
+  assert.equal(outcomeFor(at(0, { matchOver: true, scores: [2, 1] }), 11).detail, "Match won · YOU 2 · P2 1");
   // Not during play, and not before the result arrives.
   assert.equal(outcomeFor(applyMessage(initialState(), play, 0).state, 1), null);
   assert.equal(outcomeFor(applyMessage(applyMessage(initialState(), play, 0).state, over, 10).state, 10.5), null);

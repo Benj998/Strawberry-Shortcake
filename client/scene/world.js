@@ -8,7 +8,11 @@
 import * as THREE from "three";
 import { hashString, rng } from "../../shared/math.js";
 
-export const PLAYER_COLORS = [0x78e6ff, 0xff966e];
+// One colour per seat (P1-P4); matches SEAT_COLORS in lib/lobby-model.js.
+export const PLAYER_COLORS = [0x78e6ff, 0xff966e, 0xa6f07c, 0xe29cff];
+/** Someone else's torpedo in first person (we don't know whose): hostile red. */
+export const HOSTILE_COLOR = 0xff5040;
+const MAX_SUBS = PLAYER_COLORS.length;
 const FISH_MAX = 160;
 const SEABED_SIZE = 6000;
 
@@ -96,12 +100,166 @@ function torpedoModel(color) {
   );
   body.rotation.z = Math.PI / 2;
   g.add(body);
+  // The running light at the tail. fog: false, so it shines through the murk:
+  // that is how you watch your own torpedo run long after it leaves the lamp.
   const glow = new THREE.Mesh(
     new THREE.SphereGeometry(1.3, 10, 8),
-    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }),
   );
   glow.position.x = -3.5; // propeller wash
   g.add(glow);
+  return g;
+}
+
+// --- Shipwreck, fish and angler fish -----------------------------------------------
+
+/**
+ * A wooden shipwreck at unit size (fits a radius-1 circle, bow along +X): a boat
+ * hull listing on its side, a stern cabin, one standing and one snapped mast,
+ * a few exposed ribs where the hull broke, and planks on the seabed.
+ */
+function shipwreckModel(rand) {
+  const g = new THREE.Group();
+  // Waterlogged wood: brown enough to catch the lamp, with a faint glow so its shape reads in the dark.
+  const wood = new THREE.MeshStandardMaterial({ color: 0x8a6446, emissive: 0x1a120c, roughness: 0.85, metalness: 0.05, flatShading: true });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x5a4330, emissive: 0x0e0a06, roughness: 0.9, flatShading: true });
+
+  const outline = new THREE.Shape();
+  outline.moveTo(-0.95, -0.3);
+  outline.lineTo(0.45, -0.3);
+  outline.quadraticCurveTo(0.9, -0.2, 1.0, 0);
+  outline.quadraticCurveTo(0.9, 0.2, 0.45, 0.3);
+  outline.lineTo(-0.95, 0.3);
+  outline.closePath();
+  const hullGeo = new THREE.ExtrudeGeometry(outline, { depth: 0.42, bevelEnabled: true, bevelSize: 0.04, bevelThickness: 0.04, bevelSegments: 1 });
+  hullGeo.rotateX(-Math.PI / 2); // the extrusion becomes the hull's height (+Y)
+  const ship = new THREE.Group();
+  ship.add(new THREE.Mesh(hullGeo, wood));
+
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.24, 0.4), wood);
+  cabin.position.set(-0.62, 0.56, 0);
+  ship.add(cabin);
+
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 1.1, 6), dark);
+  mast.position.set(0.15, 0.98, 0);
+  mast.rotation.z = (rand() - 0.5) * 0.25;
+  ship.add(mast);
+  const yard = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.6, 5), dark);
+  yard.rotation.x = Math.PI / 2;
+  yard.position.set(0.15, 1.3, 0);
+  ship.add(yard);
+  const stump = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 0.32, 6), dark);
+  stump.position.set(-0.3, 0.58, 0);
+  ship.add(stump);
+
+  // Exposed ribs near the bow, where the planking is gone.
+  for (let k = 0; k < 4; k++) {
+    const rib = new THREE.Mesh(new THREE.TorusGeometry(0.27, 0.018, 4, 10, Math.PI), dark);
+    rib.rotation.y = Math.PI / 2;
+    rib.position.set(0.5 + k * 0.1, 0.42, 0);
+    ship.add(rib);
+  }
+
+  // Listing hard to one side and settled into the sand.
+  ship.rotation.x = (rand() < 0.5 ? -1 : 1) * (0.35 + rand() * 0.25);
+  ship.rotation.z = (rand() - 0.5) * 0.2;
+  ship.position.y = -0.08;
+  g.add(ship);
+
+  // The snapped mast and a few planks lying beside it.
+  const fallen = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.8, 6), dark);
+  fallen.rotation.z = Math.PI / 2;
+  fallen.rotation.y = rand() * Math.PI;
+  fallen.position.set(-0.2, 0.03, 0.55);
+  g.add(fallen);
+  for (let k = 0; k < 3; k++) {
+    const plank = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.02, 0.06), wood);
+    plank.position.set(rand() * 1.4 - 0.7, 0.01, -0.5 - rand() * 0.3);
+    plank.rotation.y = rand() * Math.PI;
+    g.add(plank);
+  }
+  g.userData.materials = [wood, dark];
+  return g;
+}
+
+/** Joins non-indexed position + normal attributes of several geometries into one. */
+function joinGeometries(list) {
+  const parts = list.map((geo) => (geo.index ? geo.toNonIndexed() : geo));
+  const count = parts.reduce((n, p) => n + p.attributes.position.count, 0);
+  const pos = new Float32Array(count * 3);
+  const nrm = new Float32Array(count * 3);
+  let at = 0;
+  for (const p of parts) {
+    pos.set(p.attributes.position.array, at * 3);
+    nrm.set(p.attributes.normal.array, at * 3);
+    at += p.attributes.position.count;
+  }
+  return new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(pos, 3)).setAttribute("normal", new THREE.BufferAttribute(nrm, 3));
+}
+
+/** Flat triangles (a fin), facing +Z. */
+function finGeometry(points) {
+  const geo = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(new Float32Array(points.flat()), 3));
+  geo.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(points.flatMap(() => [0, 0, 1])), 3));
+  return geo;
+}
+
+/** A small fish (head along +X): oval body, forked tail, dorsal fin. About 4 units long. */
+function fishGeometry() {
+  const body = new THREE.SphereGeometry(1, 10, 8);
+  body.scale(1.15, 0.5, 0.32);
+  const tail = finGeometry([[-0.95, 0, 0], [-1.75, 0.6, 0], [-1.45, 0, 0], [-0.95, 0, 0], [-1.45, 0, 0], [-1.75, -0.6, 0]]);
+  const dorsal = finGeometry([[0.25, 0.42, 0], [-0.55, 0.4, 0], [-0.2, 0.78, 0]]);
+  const geo = joinGeometries([body, tail, dorsal]);
+  geo.scale(1.45, 1.45, 1.45);
+  return geo;
+}
+
+/**
+ * An angler fish (head along +X), about 12 units long: a dark, lumpy body, a huge
+ * jaw full of teeth, small pale eyes, and the glowing lure on its stalk, which is
+ * the first thing you see of it in the dark.
+ */
+function anglerModel() {
+  const g = new THREE.Group();
+  const skin = new THREE.MeshStandardMaterial({ color: 0x5c4d42, emissive: 0x140f0c, roughness: 0.7, metalness: 0.1, flatShading: true });
+  const body = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1), skin);
+  body.scale.set(5.5, 4.2, 3.8);
+  g.add(body);
+  const jaw = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 6, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), skin);
+  jaw.scale.set(4.6, 2.6, 3.6);
+  jaw.position.set(2.2, -0.6, 0);
+  jaw.rotation.z = 0.25;
+  g.add(jaw);
+  const toothMat = new THREE.MeshStandardMaterial({ color: 0xe8e2cf, roughness: 0.4 });
+  for (let k = 0; k < 9; k++) {
+    const a = (k / 8 - 0.5) * 2.2;
+    const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.22, 1.1, 4), toothMat);
+    tooth.position.set(3.3 + Math.cos(a) * 2.6, -0.3, Math.sin(a) * 2.8);
+    g.add(tooth);
+  }
+  const eyeMat = new THREE.MeshBasicMaterial({ color: 0xd8f0e8 });
+  for (const side of [-1, 1]) {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.38, 8, 6), eyeMat);
+    eye.position.set(3.2, 1.9, side * 1.9);
+    g.add(eye);
+  }
+  const tailFin = new THREE.Mesh(finGeometry([[-5, 0, 0], [-8.2, 2.6, 0], [-8.2, -2.6, 0]]), new THREE.MeshStandardMaterial({ color: 0x5c4d42, emissive: 0x140f0c, side: THREE.DoubleSide, roughness: 0.8 }));
+  g.add(tailFin);
+  // The lure: a stalk arching forward from the head, ending in a glowing bulb.
+  const curve = new THREE.QuadraticBezierCurve3(new THREE.Vector3(2, 3.8, 0), new THREE.Vector3(5, 9, 0), new THREE.Vector3(8.5, 5.5, 0));
+  g.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 12, 0.12, 5), skin));
+  const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.55, 10, 8), new THREE.MeshBasicMaterial({ color: 0xa8fff0, fog: false }));
+  bulb.position.set(8.5, 5.2, 0);
+  g.add(bulb);
+  const halo = new THREE.Mesh(
+    new THREE.SphereGeometry(1.8, 12, 10),
+    new THREE.MeshBasicMaterial({ color: 0x5affd8, transparent: true, opacity: 0.35, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }),
+  );
+  halo.position.copy(bulb.position);
+  g.add(halo);
+  g.userData.materials = [skin, toothMat, eyeMat, tailFin.material];
+  g.userData.lure = halo;
   return g;
 }
 
@@ -156,23 +314,11 @@ export function createWorld({ mode = "overview" } = {}) {
   // --- Rocks and wrecks, keyed by id.
   const rocks = new Map();
   const rockMat = () => new THREE.MeshStandardMaterial({ color: 0x6b6156, roughness: 0.95, flatShading: true });
-  const wreckMat = () => new THREE.MeshStandardMaterial({ color: 0x5a4636, roughness: 0.8, metalness: 0.45, flatShading: true });
   function makeRock(r) {
     if (r.kind === "wreck") {
-      const g = new THREE.Group();
       const rand = rng(hashString(String(r.id)));
-      const m = wreckMat();
-      const hull = new THREE.Mesh(new THREE.CapsuleGeometry(0.32, 1.3, 4, 10), m);
-      hull.rotation.z = Math.PI / 2 + (rand() - 0.5) * 0.3;
-      hull.rotation.x = (rand() - 0.5) * 0.6;
-      hull.position.y = 0.12;
-      g.add(hull);
-      const tower = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.4, 0.18), m);
-      tower.position.set(0.1, 0.45, 0);
-      tower.rotation.z = (rand() - 0.5) * 0.5;
-      g.add(tower);
-      g.rotation.y = rand() * Math.PI * 2;
-      g.userData.materials = [m];
+      const g = shipwreckModel(rand);
+      g.rotation.y = rand() * Math.PI * 2; // the same heading every time for the same wreck
       return g;
     }
     const mesh = new THREE.Mesh(rockGeometry(r.id), rockMat());
@@ -214,26 +360,28 @@ export function createWorld({ mode = "overview" } = {}) {
     }
   }
 
-  // --- Fish: one instanced mesh.
-  const fishGeo = new THREE.ConeGeometry(1.2, 4.5, 6);
-  fishGeo.rotateZ(-Math.PI / 2); // tip along +X
+  // --- Fish: one instanced mesh; angler fish are separate models.
   const fishMesh = new THREE.InstancedMesh(
-    fishGeo,
-    new THREE.MeshStandardMaterial({ color: 0x9fe8d8, emissive: 0x2a8f86, emissiveIntensity: overview ? 0.6 : 0.25, roughness: 0.5 }),
+    fishGeometry(),
+    new THREE.MeshStandardMaterial({ color: 0x9fe8d8, emissive: 0x2a8f86, emissiveIntensity: overview ? 0.6 : 0.25, roughness: 0.5, side: THREE.DoubleSide }),
     FISH_MAX,
   );
   fishMesh.count = 0;
   fishMesh.frustumCulled = false;
   root.add(fishMesh);
   const tmp = new THREE.Object3D();
-  /** fish: [{x, y, h, alpha?}] */
-  function syncFish(list, now = 0) {
+  const anglers = new Map(); // id (or index) -> model
+  /** fish: [{x, y, h, variant?, id?, alpha?}]; variant "angler" draws an angler fish. */
+  function syncFish(all, now = 0) {
+    const list = all.filter((f) => f.variant !== "angler");
+    syncAnglers(all.filter((f) => f.variant === "angler"), now);
     const n = Math.min(list.length, FISH_MAX);
     for (let i = 0; i < n; i++) {
       const f = list[i];
       const a = f.alpha ?? 1;
       tmp.position.set(f.x, 5 + Math.sin(now * 2 + i) * 0.8, f.y);
-      tmp.rotation.set(0, -(f.h ?? 0), Math.sin(now * 6 + i * 1.7) * 0.15);
+      // A side-to-side wiggle of the whole fish reads as swimming.
+      tmp.rotation.set(0, -(f.h ?? 0) + Math.sin(now * 9 + i * 1.7) * 0.22, 0);
       const s = overview ? 1.6 * a : a;
       tmp.scale.set(s, s, s);
       tmp.updateMatrix();
@@ -243,10 +391,35 @@ export function createWorld({ mode = "overview" } = {}) {
     fishMesh.instanceMatrix.needsUpdate = true;
   }
 
-  // --- Subs, by player index.
-  const subs = [subModel(PLAYER_COLORS[0]), subModel(PLAYER_COLORS[1])];
+  function syncAnglers(list, now) {
+    const live = new Set();
+    list.forEach((f, i) => {
+      const id = String(f.id ?? `angler${i}`);
+      live.add(id);
+      let m = anglers.get(id);
+      if (!m) {
+        m = anglerModel();
+        anglers.set(id, m);
+        root.add(m);
+      }
+      const s = overview ? 1.4 : 1;
+      m.scale.set(s, s, s);
+      m.position.set(f.x, 9 + Math.sin(now * 0.8 + i) * 1.2, f.y);
+      m.rotation.set(0, -(f.h ?? 0), Math.sin(now * 1.3 + i) * 0.05);
+      setAlpha(m, f.alpha ?? 1);
+      m.userData.lure.material.opacity = (0.25 + 0.15 * Math.sin(now * 2.2 + i)) * (f.alpha ?? 1); // the lure pulses
+    });
+    for (const [id, m] of anglers) {
+      if (live.has(id)) continue;
+      root.remove(m);
+      anglers.delete(id);
+    }
+  }
+
+  // --- Subs, by player (seat) index.
+  const subs = PLAYER_COLORS.map((c) => subModel(c));
   const lampCones = [];
-  for (let i = 0; i < 2; i++) {
+  for (let i = 0; i < MAX_SUBS; i++) {
     subs[i].visible = false;
     root.add(subs[i]);
     if (overview) {
@@ -263,7 +436,7 @@ export function createWorld({ mode = "overview" } = {}) {
   }
   /** subs: [{x, y, h, hp, player, alpha?}]; lamp: {range, fov} for overview cones. */
   function syncSubs(list, now = 0, lamp = null) {
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < MAX_SUBS; i++) {
       const s = list.find((x) => (x.player ?? list.indexOf(x)) === i);
       const m = subs[i];
       if (!s) {
@@ -289,9 +462,10 @@ export function createWorld({ mode = "overview" } = {}) {
   // --- Torpedoes (pooled), with short trails in the overview.
   const torps = [];
   const trails = [];
+  /** torps: [{x, y, h, owner?, color?, mine?, alpha?}]; your own (mine) has a bigger running light. */
   function syncTorps(list) {
     while (torps.length < list.length) {
-      const t = torpedoModel(PLAYER_COLORS[torps.length % 2]);
+      const t = torpedoModel(PLAYER_COLORS[0]);
       torps.push(t);
       root.add(t);
     }
@@ -299,7 +473,9 @@ export function createWorld({ mode = "overview" } = {}) {
       const d = list[i];
       t.visible = !!d;
       if (!d) return;
-      t.children[1].material.color.setHex(PLAYER_COLORS[d.owner] ?? 0xffffff);
+      t.children[1].material.color.setHex(d.color ?? PLAYER_COLORS[d.owner] ?? 0xffffff);
+      const glow = d.mine ? 2.6 : 1;
+      t.children[1].scale.set(glow, glow, glow);
       t.position.set(d.x, 7, d.y);
       t.rotation.set(0, -d.h, 0);
       setAlpha(t, d.alpha ?? 1);

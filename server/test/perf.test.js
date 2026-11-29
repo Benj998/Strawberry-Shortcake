@@ -57,6 +57,8 @@ test("A.5 no unbounded growth over a 10-minute simulated match", () => {
   const sim = createSim({ seed: 8, config: cfg });
   sim.setConnected(0, true);
   sim.setConnected(1, true);
+  sim.setReady(0, true); // the lobby starts a match once everyone is ready
+  sim.setReady(1, true);
   const R = rng(17);
   let maxEvents = 0;
   let maxSnap = 0;

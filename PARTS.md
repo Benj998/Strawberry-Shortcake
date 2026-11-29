@@ -58,15 +58,19 @@ Connection: `ws://HOST:PORT/?room=ID&role=player|spectator`.
 client → server
   {t:"input", turn:-1|0|1, thrust:-1|0|1}
   {t:"ping"} | {t:"fire"}
+  {t:"ready", ready:true|false}                          // lobby only
 
-server → player, 30 Hz
+server → player, 30 Hz while you are in the match
   {t:"state",
-     you:{x,y,h,speed,hp,cdPing,cdTorp},                 // cd* = seconds remaining, speed < 0 = reversing
-     round:{n,scores:[a,b],phase:"wait|countdown|play|over",timeLeft,shrink,bounds:{x0,y0,x1,y1}},  // bounds = current arena edge
+     you:{x,y,h,speed,hp,cdPing,cdTorp,seat},            // cd* = seconds remaining, speed < 0 = reversing
+     round:{n,scores:[one per seat],phase:"wait|countdown|play|over",timeLeft,shrink,bounds:{x0,y0,x1,y1}},  // bounds = current arena edge
      visible:[{id,kind:"sub|fish|rock|wreck|torpedo",x,y,h}],   // "decoy" reserved for later
      echoes:[{x,y,strength,pitch}],                      // echoes of YOUR ping arriving this tick
      heard:[{kind:"ping|torpedo|launch|collision",bearing,strength,pitch}] }
   {t:"result", winner, truth:{subs:[...], torpedoes:[...], pings:[...]}}
+
+server → every connected seat, 5 Hz and on every change
+  {t:"lobby", you: seat|null, phase:"lobby"|"match", players:[{seat, ready, inMatch, connected}], min, max, scores}
 
 server → spectator, 30 Hz
   {t:"full", subs:[{x,y,h}], torpedoes:[...], fish:[...], rocks:[...],
@@ -85,6 +89,15 @@ Rules:
   - `result.replay: {fps, duration, arena, rocks, frames:[{t, s:[[x,y,h,hp]], tp:[[x,y,h,owner]], b:[x0,y0,x1,y1], f?:[[x,y]]}], rings, reflections}`: the round's truth for the fast-forward review (times are seconds since play started). Spectators also receive `result`.
   - `heard {kind:"torpedo"}` is now heard where the torpedo is **now** (no travel delay), every `TORP_NOISE_INTERVAL`, with pitch from its current radial speed. Pings, echoes, launches and collisions keep their delay.
   - `shared/config.js` also exports `PLAN_CONFIG`, the spec's numbers, which the tests use so retuning `CONFIG` never breaks them.
+- **Free-for-all and lobby (added later, optional fields only):**
+  - A room has `MAX_PLAYERS` (4) seats. Free-for-all: the last sub alive wins the round, first to `ROUNDS_TO_WIN` takes the match. Between matches the room is in the lobby (`round.phase "wait"`): a match starts when at least `MIN_PLAYERS` (2) connected players are all Ready. After a match (and its replay) everyone is back in the lobby; nothing restarts on its own.
+  - Players open the same link and choose Play or Spectate. A player who joins during a match waits in the lobby (lobby messages only) for the next one. The ws URL takes an optional `&id=` per browser tab, so a refreshed tab gets its seat back.
+  - `you.seat` is your seat (scores, colours). `round.scores` and `result.scores` have one entry per seat; `result.truth.subs[]`, `full.subs[]` and replay frames carry the seat as `player`.
+  - `visible` extras: subs carry `player` (their colour); your own torpedo is always in your list with `mine: true`, however far it has gone; angler fish are `kind: "fish"` with `variant: "angler"`.
+  - `heard {kind:"torpedo"}` carries the torpedo's `id`, and the launcher hears its own torpedo too. The audio API's `updateTorpedo` takes that `id`, one voice per torpedo.
+  - `heard {kind:"collision"}`: once per new contact (rock or another sub), strength from the impact speed; the subs involved hear it on their own hull too.
+  - `TORP_ARM_DIST` is 0: a point-blank shot kills. The launcher is never hurt by its own torpedo.
+  - The client keeps each echo's point for `ECHO_FLASH_S` (1.2 s) to flash it on the minimap as it arrives; that is the only place echoes are ever drawn.
 - Reserved for the deferred decoy feature (do not use yet, do not reuse the names): `{t:"decoy"}`, `you.decoys`, `kind:"decoy"`.
 - `shared/protocol.js` holds the enums, message builders and validators (`validateClientMsg`, `validateState`, `validateResult`, `validateFull`, `validateServerMsg`). A's tests run every outgoing message through them, and B's tests run every fixture through them.
 - **URL layout:** both A's server and B's mock serve `client/` at `/`, `shared/` at `/shared/` and `fixtures/` at `/fixtures/`, using `shared/node/static.js`. Client code imports shared modules with relative paths (`../shared/config.js`).
@@ -197,14 +210,14 @@ sim.snapshot()                                   // full truth (spectator `full`
 21. A torpedo fired at heading `h` spawns at the nose and travels along `(cos h, sin h)` at `TORP_SPEED` regardless of the sub's speed (including when reversing), and is removed after `TORP_RANGE`.
 22. Turning the sub immediately after firing does **not** change the torpedo's path.
 23. A torpedo passing within `TORP_BLAST` of the enemy kills them, the round ends, and the score updates.
-24. A torpedo detonating within `TORP_ARM_DIST` of its launcher does not kill anyone.
+24. A point-blank torpedo kills (`TORP_ARM_DIST` is now 0); the launcher is never hurt. With `TORP_ARM_DIST` set back to 30, a close shot is a dud.
 25. A rock destroys a torpedo and does not kill the enemy behind it. A fish destroys both without killing the enemy behind it.
 26. Torpedo cooldown: `fire` before `TORP_COOLDOWN` is ignored.
 27. The enemy receives `heard {kind:"launch"}` after `d/C`, and `heard {kind:"torpedo"}` about every 100 ms while it flies, with pitch rising as it approaches.
 
 **Rounds, world and registry**
 28. Map generation: same seed gives the same map. The map is mirrored. Spawns are not inside rocks and are at least 400 units apart.
-29. Round flow: `wait → countdown → play → over → next`. Best of 3 ends the match. A disconnected player forfeits after a timeout.
+29. Round flow: `wait (lobby) → countdown → play → over → next`. The match starts only when every connected player is Ready. Best of 3 ends the match and returns everyone to the lobby. A player who leaves sinks after a timeout; with one player left, the match is over.
 30. Shrink: after `SHRINK_START` the bounds shrink at the configured rate, a sub outside is pushed back in, rays reflect off the new bounds, and every `state.round.bounds` matches the server's current bounds (full arena before shrinking).
 31. Sub vs rock: the sub is pushed out, speed set to 0, and the enemy hears `collision`.
 32. Fish: wander, bounce off walls, return echoes with `R = 0.4` and small Doppler.
@@ -257,7 +270,7 @@ All of A.3 pass, A.4 passes, A.5 is within budget, A.6 is ticked, and `server/RE
 - Shapes: sub (dark ellipse + tower + dim cabin light), fish (bright-edged ellipses), rock/wreck (jagged polygons seeded by id), torpedo (thin cylinder, dull red tail), decoy (reserved placeholder buoy).
 - **No blips, no bearing markers** during play. Echoes are never drawn.
 
-**Global map (minimap):** a corner inset drawing **only** the arena boundary (original edge faint, current `round.bounds` bright) and your own sub as a heading triangle. Its render function takes `(you, bounds)` and nothing else. No rocks, fish, enemy, torpedoes, ping rings or echo points.
+**Global map (minimap):** a corner inset drawing the arena boundary (original edge faint, current `round.bounds` bright), your own sub as a heading triangle, and a quick flash at each of **your** echo points as it arrives (fades within 1.2 s). Its render function takes `(you, bounds, flashes)` and nothing else. No rocks, fish, enemy, torpedoes or ping rings.
 
 ## B.4 Pure functions (tested in Node, no DOM)
 - `state.js`: `applyMessage(state, msg) → {state, audioCalls}` handles `state` (updates `you`, `round`, `visible`; turns every `echoes`/`heard` entry into an audio call list; does **not** keep echoes), and `result`.
@@ -429,7 +442,7 @@ Start once **each part is "ready to integrate"** (all its tests green and its ma
 | I6 | Torpedo aim | A torpedo fired with a rock under the crosshair hits that rock |
 | I7a | Minimap | Your triangle on the minimap matches your true position and heading on the spectator view; the minimap shows nothing else during a full round |
 | I7 | View vs truth | An object visible at left/right in the window is at the matching side on the dev god view |
-| I8 | Full match | Best of 3 completes, reveal shows true positions, spectator matches, score updates |
+| I8 | Full match | Best of 3 completes, reveal shows true positions, spectator matches, score updates, then everyone is back in the lobby |
 | I9 | Fog of war (end to end) | With devtools open, the enemy's position never appears in any received message except echoes, `visible` inside the light, and `result.truth` |
 | I10 | Soak | 10 minutes, two clients and a spectator, server p99 tick under 5 ms, no client memory growth, no crashes |
 | I11 | Venue network | Everything above works over the phone hotspot, not just localhost |

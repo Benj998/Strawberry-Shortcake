@@ -1,9 +1,11 @@
-// Global map (PLAN 6.4, PARTS B.3). Draws EXACTLY two things: the arena
-// boundary (original edge faint, current round.bounds bright) and your own sub.
-// The pure part only ever takes (you, bounds), so it cannot leak contacts.
+// Global map (PLAN 6.4, PARTS B.3). Draws the arena boundary (original edge
+// faint, current round.bounds bright), your own sub, and a quick flash where each
+// echo of YOUR ping came from, at the moment it reaches you. The pure part only
+// takes (you, bounds, flashes), so it cannot show anything the server didn't send you.
 
 import { CONFIG } from "../shared/config.js";
 import { fit } from "./lib/transform.js";
+import { echoFlashAlpha } from "./state.js";
 
 export const ARENA = Object.freeze({ x0: 0, y0: 0, x1: CONFIG.ARENA_W, y1: CONFIG.ARENA_H });
 
@@ -13,9 +15,10 @@ export const ARENA = Object.freeze({ x0: 0, y0: 0, x1: CONFIG.ARENA_W, y1: CONFI
  *   bounds: {x0, y0, x1, y1}    current arena edge
  *   arena:  {x0, y0, x1, y1}    original edge (defaults to the full arena)
  *   size:   {w, h}              inset size in pixels
- * Returns [{type:"rect", role:"arena"}, {type:"rect", role:"bounds"}, {type:"sub"}].
+ *   flashes: [{x, y, alpha}]    echo points to flash (alpha 0..1); none by default
+ * Returns [{type:"rect", role:"arena"}, {type:"rect", role:"bounds"}, {type:"sub"}, ...{type:"echo"}].
  */
-export function minimapShapes(you, bounds, arena = ARENA, size = { w: 180, h: 120 }) {
+export function minimapShapes(you, bounds, arena = ARENA, size = { w: 180, h: 120 }, flashes = []) {
   const f = fit(size, arena);
   const rect = (b, role) => ({
     type: "rect",
@@ -29,12 +32,19 @@ export function minimapShapes(you, bounds, arena = ARENA, size = { w: 180, h: 12
     rect(arena, "arena"),
     rect(bounds ?? arena, "bounds"),
     { type: "sub", x: you.x * f.s + f.ox, y: you.y * f.s + f.oy, h: you.h, r: Math.max(4, size.h * 0.05) },
+    ...flashes
+      .filter((e) => e.alpha > 0)
+      .map((e) => ({ type: "echo", x: e.x * f.s + f.ox, y: e.y * f.s + f.oy, alpha: e.alpha, r: Math.max(3, size.h * 0.035) })),
   ];
 }
 
-/** The code path main.js uses: picks you and round.bounds out of the full state, nothing else. */
-export function minimapFromState(state, size) {
-  return minimapShapes({ x: state.you.x, y: state.you.y, h: state.you.h }, state.round?.bounds, ARENA, size);
+/**
+ * The code path main.js uses: picks you, round.bounds and the recent echo flashes
+ * (your own pings' echoes, see state.echoFlashes) out of the state, nothing else.
+ */
+export function minimapFromState(state, size, now = 0) {
+  const flashes = (state.echoFlashes ?? []).map((e) => ({ x: e.x, y: e.y, alpha: echoFlashAlpha(now - e.at) }));
+  return minimapShapes({ x: state.you.x, y: state.you.y, h: state.you.h }, state.round?.bounds, ARENA, size, flashes);
 }
 
 /** Inset size for a canvas: MINIMAP_HEIGHT_FRAC of the height, arena aspect. */
@@ -71,6 +81,18 @@ export function drawMinimap(ctx, shapes, ox, oy, { flash = false } = {}) {
       ctx.fillStyle = "rgba(170, 255, 200, 0.95)";
       ctx.fill();
       ctx.restore();
+    } else if (s.type === "echo") {
+      // A bright dot with a ring that grows as it fades: easy to catch in the corner of your eye.
+      const grow = 1 + (1 - s.alpha) * 2.2;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r * grow, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(255, 236, 140, ${0.8 * s.alpha})`;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(255, 250, 210, ${s.alpha})`;
+      ctx.fill();
     }
   }
   ctx.restore();

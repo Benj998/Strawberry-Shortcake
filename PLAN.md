@@ -73,7 +73,7 @@ sonar/
 ## 2. Game rules (frozen for the hackathon)
 
 - Arena **1200 × 800**, mirrored map from a shared seed so neither side is favoured. Contents: rocks (circles), a few wrecks (large circles), fish schools.
-- **Two players, no bot.** Two subs spawn on opposite sides.
+- **Two to four players, free-for-all, no bot.** Everyone opens the same link and chooses **Play** or **Spectate**. Players wait in a lobby; a match starts when every player has clicked **Ready** (at least 2). Subs spawn apart (a duel on opposite sides; 3-4 players also top and bottom).
 - **Controls (four actions, nothing else):**
 
   | Action | Keys |
@@ -83,9 +83,9 @@ sonar/
   | Ping (sonar, all directions) | Space |
   | Fire torpedo (straight ahead only) | F |
 
-- **1 hit kills.** Best of 3 rounds.
+- **1 hit kills.** The last sub alive wins the round; first to 2 round wins takes the match. After a match (and its replay) everyone is back in the lobby, not straight into the next match.
 - **First person only.** The screen is the view out of your window: mostly **black**. You see only what your ambient glow (30 units, all round) or forward lamp (100 units, ±35°) lights up. Anything further away is known only through spatial audio: direction from panning, distance from delay and loudness, motion from pitch.
-- **Global map (minimap):** a small corner map that shows **only the arena boundary (including the shrinking edge) and your own sub** (position and heading). It never shows rocks, fish, the enemy, torpedoes, echoes or anything else from pings. It tells you where you are, not what is around you.
+- **Global map (minimap):** a small corner map that shows the arena boundary (including the shrinking edge) and your own sub (position and heading). When an echo of **your** ping reaches you, a point flashes and quickly fades at where it came from. It never shows rocks, fish, the enemy or torpedoes.
 - **Ping** is omnidirectional. It goes out in all directions and you hear its echoes come back from wherever they bounced.
 - **Torpedo** fires only along your current heading and travels in a straight line. To aim, you turn the whole sub, which means you have to point at where you *think* the enemy will be.
 - **Pinging gives you away.** The enemy hears your ping when it reaches them (bearing and loudness, no exact position, and no way to know when you pinged).
@@ -118,7 +118,7 @@ All numbers in one object. Everything below is a **starting guess to tune in pla
 | `TORP_SPEED` | 120 | |
 | `TORP_RANGE` | 600 | |
 | `TORP_COOLDOWN` | 12 | s |
-| `TORP_ARM_DIST` | 30 | No explosion within this distance of the launcher |
+| `TORP_ARM_DIST` | 0 (was 30) | No explosion within this distance of the launcher. 0: point-blank shots work |
 | `TORP_BLAST` | 25 | Kill radius |
 | `SHRINK_START` | 60 | s |
 | `VIEW_AMBIENT` | 30 | Light radius all round |
@@ -213,7 +213,7 @@ On ping at time `t0` from emitter position `E` (velocity `Ve`), every reflector 
 - **Collision:** sub vs rock pushes the sub out, sets speed to 0, and sends `heard {kind:"collision"}` to the enemy.
 
 ### 5.6 Rounds
-`wait` → `countdown (3 s)` → `play` → `over (5 s, reveal)`. First to 2 wins. A rematch button on the end screen.
+`wait` (the lobby, until everyone is Ready) → `countdown (3 s)` → `play` → `over (reveal and replay)` → next round. First to 2 round wins takes the match; then back to the lobby.
 
 ### 5.7 Visible list (first-person view)
 Each tick, for each player, include entities (rocks, wrecks, fish, torpedoes, the enemy sub) within `VIEW_AMBIENT`, or within `VIEW_LAMP_RANGE` and within ±`VIEW_FOV/2` of the heading. Nothing else is ever sent as a position.
@@ -262,9 +262,10 @@ Set up once on the "Click to dive" button (browsers block audio before a user ge
 
 | Sound | Source | Gain | Filter | Pitch | Timbre |
 |---|---|---|---|---|---|
-| **Own ping** (local) | You | Fixed | None | Base | Short low thump + tone, centred |
+| **Own ping** (local) | You | Fixed | None | Half the base pitch | ONE low round "pong" plus a soft thump, centred, long roomy tail |
 | **Echo** | `echoes[]` | `strength` | Low-pass, cutoff `800 + strength·3000` Hz | `BASE_PITCH × pitch` | Sine + a quiet 2nd harmonic, 0.6 s decay, **reverb wet** |
-| **Enemy ping** | `heard kind=ping` | `strength` | High-pass ~400 Hz, no low-pass | `BASE_PITCH × pitch` | Triangle + square mix, fast attack, 0.25 s, **dry (no reverb)** |
+| **Enemy ping** | `heard kind=ping` | `strength` | High-pass ~400 Hz, no low-pass | `1.6 × BASE_PITCH × pitch` | TWO short rising chirps, triangle + square, **dry (no reverb)**, from their direction |
+| **Ambient music** | always | Quiet | Low-pass ~320 Hz | 55-100 Hz | A dark detuned drone with a minor second, slow filter breathing, a low swell every 11-24 s; never covers a cue |
 | **Torpedo** | `heard kind=torpedo` | `strength` | None | Whine at `300 × pitch` Hz | Sawtooth + noise, a persistent oscillator whose frequency, gain and bearing are updated per message and faded out if no message arrives for 300 ms |
 | **Launch / collision** | `heard` | `strength` | Low-pass | Low | Thump with noise burst |
 

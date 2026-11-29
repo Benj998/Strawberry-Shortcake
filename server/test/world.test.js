@@ -32,6 +32,8 @@ function connectedSim(seed = 3) {
   const sim = createSim({ seed, config: cfg });
   sim.setConnected(0, true);
   sim.setConnected(1, true);
+  sim.setReady(0, true); // the lobby starts a match once everyone is ready
+  sim.setReady(1, true);
   return sim;
 }
 
@@ -59,6 +61,12 @@ test("29. round flow wait -> countdown -> play -> over -> next; best of 3; forfe
   assert.equal(sim.phase, "wait", "waits for two players");
   sim.setConnected(0, true);
   sim.setConnected(1, true);
+  run(sim, 1);
+  assert.equal(sim.phase, "wait", "connected is not enough: everyone must click Ready");
+  sim.setReady(0, true);
+  run(sim, 1);
+  assert.equal(sim.phase, "wait", "one of two ready is not enough");
+  sim.setReady(1, true);
   sim.tick();
   assert.equal(sim.phase, "countdown");
   assert.equal(sim.ping(0), false, "no pinging during the countdown");
@@ -75,13 +83,19 @@ test("29. round flow wait -> countdown -> play -> over -> next; best of 3; forfe
   assert.equal(sim.phase, "play");
   const r2 = killRound(sim, 0);
   assert.equal(r2.matchOver, true);
-  assert.deepEqual(sim.scores, [2, 0], "best of 3 ends at 2");
+  assert.deepEqual(sim.scores.slice(0, 2), [2, 0], "best of 3 ends at 2");
   run(sim, cfg.OVER_TIME);
-  assert.equal(sim.phase, "countdown", "a new match starts");
-  assert.deepEqual(sim.scores, [0, 0]);
+  assert.equal(sim.phase, "wait", "after a match: back to the lobby, not straight into the next match");
+  assert.ok(sim.scores.every((x) => x === 0));
   assert.equal(sim.roundNumber, 1);
+  run(sim, 2);
+  assert.equal(sim.phase, "wait", "the lobby waits for everyone to click Ready again");
+  sim.setReady(0, true);
+  sim.setReady(1, true);
+  sim.tick();
+  assert.equal(sim.phase, "countdown");
 
-  // Disconnect forfeit.
+  // Disconnect forfeit: the one who left sinks, and with one player left the match is over.
   run(sim, cfg.COUNTDOWN);
   assert.equal(sim.phase, "play");
   sim.setConnected(1, false);

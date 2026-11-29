@@ -121,7 +121,7 @@ export function createReveal(root, { cfg = CONFIG } = {}) {
         scrub.value = String(at.t / replay.duration);
         clockEl.textContent = `${fmt(at.t)} / ${fmt(replay.duration)}`;
       }
-      const label = (i) => (myIndex === null || myIndex === undefined ? `P${i + 1}` : i === myIndex ? "YOU" : "THEM");
+      const label = (i) => (i === myIndex ? "YOU" : `P${i + 1}`);
       overview.render(frame, t, cfg, { labelsFor: label });
     },
   };

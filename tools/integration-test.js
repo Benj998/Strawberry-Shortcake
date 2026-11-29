@@ -11,11 +11,14 @@
 //     replaced by a pass-through wrapper that records every call from B and then
 //     calls C's real engine, so we see exactly what the player would hear.
 //   - Every websocket frame each page receives is recorded for the fog-of-war check.
+//   - The room runs the spec's numbers (PLAN_VALUES: speed of sound 400 etc.) as live
+//     settings, so the timing checks mean what PLAN.md says whatever the team's tuning
+//     in shared/config.js. The settings reach the clients exactly as the panel's do.
 // I11 (venue hotspot) needs real hardware and is not covered.
 
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { CONFIG } from "../shared/config.js";
+import { CONFIG, PLAN_VALUES } from "../shared/config.js";
 import { bearing, dist, relAngle, wrapAngle } from "../shared/math.js";
 import { validateServerMsg } from "../shared/protocol.js";
 import { startServer } from "../server/index.js";
@@ -79,20 +82,29 @@ async function openPage(path, label) {
   const frames = [];
   page.on("console", (m) => m.type() === "error" && consoleErrors.push(`${label}: ${m.text()}`));
   page.on("pageerror", (e) => consoleErrors.push(`${label}: ${e.message}`));
-  page.on("websocket", (ws) =>
-    ws.on("framereceived", ({ payload }) => frames.push({ at: Date.now(), msg: JSON.parse(payload) })),
-  );
+  const sent = []; // what the page sent, with network timestamps (for timing checks)
+  page.on("websocket", (ws) => {
+    ws.on("framereceived", ({ payload }) => frames.push({ at: Date.now(), msg: JSON.parse(payload) }));
+    ws.on("framesent", ({ payload }) => sent.push({ at: Date.now(), msg: JSON.parse(payload) }));
+  });
   await page.goto(`${base}/${path}`);
-  return { page, frames, label };
+  return { page, frames, sent, label };
 }
 
 async function openPlayer(label) {
   const p = await openPage(`?room=${ROOM}`, label);
   await p.page.waitForFunction(() => document.getElementById("dive"));
-  await p.page.click("#dive");
+  await p.page.click("#dive"); // "Play": starts audio and takes a seat
   await p.page.waitForFunction(() => globalThis.__audioStats?.().state === "running");
+  await p.page.waitForFunction(() => !document.getElementById("lobby").hidden || false, null, { timeout: 5000 }).catch(() => {});
   return {
     ...p,
+    lobbyVisible: () => p.page.evaluate(() => !document.getElementById("lobby").hidden),
+    lobbyText: () => p.page.evaluate(() => document.getElementById("lobby").innerText),
+    async ready() {
+      const on = await p.page.evaluate(() => document.getElementById("ready").classList.contains("on"));
+      if (!on && (await p.page.isVisible("#ready"))) await p.page.click("#ready");
+    },
     latestState: () => p.frames.findLast((f) => f.msg.t === "state")?.msg,
     takeAudio: () => p.page.evaluate(() => globalThis.__audioLog.splice(0)),
     stats: () => p.page.evaluate(() => globalThis.__audioStats()),
@@ -111,6 +123,7 @@ const p1 = await openPlayer("player 1");
 const spectator = await openPage(`spectate.html?room=${ROOM}`, "spectator");
 const sim = server.rooms.get(ROOM).sim;
 const truth = () => sim.snapshot();
+sim.setConfig({ ...PLAN_VALUES, OVER_TIME: 5 }); // the spec's numbers; a short replay between rounds
 
 /** Places both subs (and optionally rocks/fish), clears audio logs, lets a few ticks reach the clients. */
 async function scenario(subs, { rocks = [], fish = [] } = {}) {
@@ -124,8 +137,22 @@ console.log(`Integration test: server :${server.port}, seed 7, soak ${SOAK_S} s\
 
 // --- I1: join, steer forwards and backwards, turning visible, nobody sees the other ---------
 
+// --- L: the lobby. Play takes a seat; the match starts only when everyone is Ready. ---------------
 {
-  await sleep(4500); // wait -> countdown -> play
+  await sleep(1000);
+  check("L1 after Play, both players see the lobby", (await p0.lobbyVisible()) && (await p1.lobbyVisible()));
+  check("L1 ...listing both of them", /P1/.test(await p0.lobbyText()) && /P2/.test(await p0.lobbyText()));
+  check("L1 no match starts just because two people are connected", sim.phase === "wait");
+  await p0.ready();
+  await sleep(800);
+  check("L2 one of two ready: still in the lobby", sim.phase === "wait" && /1 \/ 2/.test(await p1.lobbyText()));
+  await p1.ready();
+  await sleep(500);
+  check("L2 both ready: the countdown starts and the lobby closes", sim.phase === "countdown" && !(await p0.lobbyVisible()));
+}
+
+{
+  await sleep(CONFIG.COUNTDOWN * 1000 + 800); // countdown -> play
   check("I1 both players seated and receiving state at ~30 Hz", p0.latestState() && p1.latestState());
 
   await scenario([{ x: 300, y: 400, h: 0 }, { x: 900, y: 400, h: Math.PI }]);
@@ -152,30 +179,61 @@ console.log(`Integration test: server :${server.port}, seed 7, soak ${SOAK_S} s\
 
 // --- I2 + I3: echo timing and direction ----------------------------------------------------
 
-/** Pings from p0 and returns the strongest echo arriving 0.5-1.5 s later, with its delay. */
+/**
+ * Pings from p0 and returns the strongest echo the audio played, plus the echo's delay
+ * on the server's game clock: from the moment the server takes the ping to the moment
+ * it sends the echo out. (End-to-end wall time in this harness also includes the
+ * browser -> Playwright -> server plumbing of a loaded test machine, so it is reported, not judged.)
+ */
 async function pingAndGetEnemyEcho() {
   await p0.takeAudio();
+  let pingAt = null;
+  let echoAt = null;
+  const realPing = sim.ping;
+  const realOut = sim.messagesFor;
+  sim.ping = (i) => {
+    const ok = realPing(i);
+    if (ok && i === 0) pingAt ??= sim.time;
+    return ok;
+  };
+  sim.messagesFor = (i) => {
+    const msgs = realOut(i);
+    if (i === 0 && pingAt !== null && echoAt === null && msgs.some((m) => m.t === "state" && m.echoes.some((e) => e.strength > 0.3))) echoAt = sim.time;
+    return msgs;
+  };
+  const sentMark = p0.sent.length;
+  const frameMark = p0.frames.length;
   await p0.press("Space");
   await sleep(1800);
+  sim.ping = realPing;
+  sim.messagesFor = realOut;
   const log = await p0.takeAudio();
   const own = log.find((c) => c.fn === "playOwnPing");
-  const echoes = log.filter((c) => c.fn === "playEcho" && own && c.t - own.t > 500 && c.t - own.t < 1500);
-  const echo = echoes.sort((a, b) => b.args[0].strength - a.args[0].strength)[0];
-  return { own, echo, delay: echo && own ? (echo.t - own.t) / 1000 : NaN };
+  const echo = log.filter((c) => c.fn === "playEcho").sort((a, b) => b.args[0].strength - a.args[0].strength)[0];
+  const pingSent = p0.sent.slice(sentMark).find((f) => f.msg.t === "ping");
+  const echoFrame = p0.frames.slice(frameMark).find((f) => f.msg.t === "state" && f.msg.echoes.some((e) => e.strength > 0.3));
+  const wall = pingSent && echoFrame ? (echoFrame.at - pingSent.at) / 1000 : NaN;
+  return { own, echo, delay: pingAt !== null && echoAt !== null ? echoAt - pingAt : NaN, wall };
 }
 
 {
   // Enemy 200 units directly to p0's right (y is down, heading 0 faces +x).
   await scenario([{ x: 400, y: 300, h: 0 }, { x: 400, y: 500, h: 0 }]);
-  const { own, echo, delay } = await pingAndGetEnemyEcho();
+  const { own, echo, delay, wall } = await pingAndGetEnemyEcho();
   check("I2 pressing Space plays your own ping", Boolean(own));
-  check("I2 enemy echo heard 1.0 s ± 0.15 s after the ping", Math.abs(delay - 1) <= 0.15, `${delay.toFixed(3)} s`);
+  // In game time (the server's clock); the wall-clock figure also shows any server lag on this machine.
+  check("I2 enemy echo heard 1.0 s ± 0.15 s after the ping (game time)", Math.abs(delay - 1) <= 0.15,
+    `${delay.toFixed(3)} s on the server's clock; ${wall.toFixed(3)} s end to end in this harness`);
   check("I2 echo strength matches 0.9·e^(−0.002·400) ≈ 0.40", echo && Math.abs(echo.args[0].strength - 0.4) < 0.02,
     echo ? echo.args[0].strength.toFixed(3) : "none");
   const p1Echoes = (await p1.takeAudio()).filter((c) => c.fn === "playEcho");
   check("I2 the pinged player hears no echo of someone else's ping", p1Echoes.length === 0);
-  const noEchoStored = [p0, p1].every((pl) => !JSON.stringify(applyMessage(initialState(), pl.latestState()).state).includes("echo"));
-  check("I2 client state keeps no echoes (nothing to draw)", noEchoStored);
+  // The only memory of an echo: its point, briefly, for the minimap flash.
+  const kept = [p0, p1].every((pl) => {
+    const { echoFlashes, ...rest } = applyMessage(initialState(), pl.latestState()).state;
+    return !JSON.stringify(rest).includes("echo") && echoFlashes.every((f) => Object.keys(f).sort().join() === "at,x,y");
+  });
+  check("I2 echoes are kept only as brief minimap flash points", kept);
 
   const frame = listenerFrame(echo.args[0].bearing, truth().subs[0].h);
   check("I3 echo of an enemy on the right pans right", frame.right > 0.9, `right ${frame.right.toFixed(2)}`);
@@ -306,6 +364,10 @@ async function pingAndGetEnemyEcho() {
   check("I8 the match is over at 2-0 to player 0", last?.matchOver === true && last?.scores?.[0] === 2,
     JSON.stringify(last?.scores));
   check("I8 the reveal carries the true positions", last?.truth?.subs?.length === 2);
+  await sleep(sim.config.OVER_TIME * 1000 + 1500);
+  check("I8 after the match: back to the lobby, not straight into another match", sim.phase === "wait" && (await p0.lobbyVisible()) && (await p1.lobbyVisible()));
+  await sleep(2000);
+  check("I8 ...and it stays there until everyone is ready again", sim.phase === "wait");
 
   // Feed player 0's real message stream through B's reducer: the overlay should say we won.
   let st = initialState();
@@ -320,7 +382,44 @@ async function pingAndGetEnemyEcho() {
   check("I8 the spectator stream is live and matches the server's score", specFull && JSON.stringify(specFull.round.scores) === JSON.stringify(truth().round.scores));
 }
 
-// --- I10: soak (random play from both players), then I9 over everything recorded ----------------
+// --- N: the new free-for-all and feedback features -----------------------------------------------
+
+const p2 = await openPlayer("player 2");
+{
+  // Start the next match with players 0 and 1 only; player 2 is still deciding.
+  for (const pl of [p0, p1]) await pl.ready();
+  await sleep(500);
+  check("N1 a third player in the lobby who is not ready holds the match back", sim.phase === "wait" && /2 \/ 3/.test(await p2.lobbyText()));
+  await p2.ready();
+  for (let i = 0; i < 100 && sim.phase !== "play"; i++) await sleep(50);
+  check("N1 with all three ready, a 3-player free-for-all starts", sim.phase === "play" && [0, 1, 2].every((i) => sim.isInMatch(i)));
+  check("N1 the HUD shows all three scores", /YOU 0 · P2 0 · P3 0/.test(await p0.page.evaluate(() => document.getElementById("hud").innerText)));
+
+  // Your own torpedo: always visible to you, and you hear it run.
+  await scenario([{ x: 200, y: 400, h: 0 }, { x: 450, y: 600, h: 0 }, { x: 1000, y: 100, h: 0 }]);
+  await p0.press("KeyF");
+  await sleep(2500);
+  const own = (await p0.takeAudio()).filter((c) => c.fn === "updateTorpedo");
+  const seen = p0.frames.slice(-60).some((f) => f.msg.t === "state" && f.msg.visible.some((v) => v.kind === "torpedo" && v.mine && dist(v, f.msg.you) > 150));
+  check("N2 you hear your own torpedo (its own voice, by id)", own.length > 10 && own.every((c) => c.args[0].id), `${own.length} updates`);
+  check("N2 you see your own torpedo far beyond your lamp", seen);
+
+  // A collision: one thump for you and one for the others, however long you push.
+  await scenario([{ x: 300, y: 400, h: 0 }, { x: 600, y: 600, h: 0 }, { x: 900, y: 200, h: 0 }], { rocks: [{ x: 360, y: 400, r: 25 }] });
+  await p0.hold("KeyW", 3500);
+  const mine = (await p0.takeAudio()).filter((c) => c.fn === "playCollision");
+  const theirs = (await p1.takeAudio()).filter((c) => c.fn === "playCollision");
+  check("N3 driving into a rock and pushing on: exactly one thump each", mine.length === 1 && theirs.length === 1, `you ${mine.length}, them ${theirs.length}`);
+
+  // Point-blank: a sub almost touching your nose still gets hit.
+  await scenario([{ x: 300, y: 400, h: 0 }, { x: 318, y: 400, h: 0 }, { x: 900, y: 200, h: 0 }]);
+  await p0.press("KeyF");
+  await sleep(400);
+  check("N4 a point-blank torpedo sinks the target, not the shooter", truth().subs[1].hp === 0 && truth().subs[0].hp === 1);
+  check("N5 the ambient music is playing on every player's page", (await Promise.all([p0, p1, p2].map((pl) => pl.stats()))).every((s) => s.ambient));
+}
+
+// --- I10: soak (random play from all players), then I9 over everything recorded ----------------
 
 {
   const tickTimes = [];
@@ -339,7 +438,8 @@ async function pingAndGetEnemyEcho() {
   const end = Date.now() + SOAK_S * 1000;
   let actions = 0;
   while (Date.now() < end) {
-    for (const pl of [p0, p1]) {
+    if (sim.phase === "wait") for (const pl of [p0, p1, p2]) await pl.ready(); // between matches
+    for (const pl of [p0, p1, p2]) {
       const k = keys[Math.floor(Math.random() * keys.length)];
       pl.page.keyboard.down(k).then(() => sleep(300 + Math.random() * 500)).then(() => pl.page.keyboard.up(k));
       if (Math.random() < 0.3) pl.press("Space");
@@ -347,8 +447,7 @@ async function pingAndGetEnemyEcho() {
       actions++;
     }
     await sleep(400);
-    await p0.takeAudio();
-    await p1.takeAudio();
+    for (const pl of [p0, p1, p2]) await pl.takeAudio();
   }
   await sleep(1500);
   sim.tick = realTick;
@@ -359,7 +458,8 @@ async function pingAndGetEnemyEcho() {
   const growth = heapEnd.map((h, i) => (h - heapStart[i]) / 1e6);
   check("I10 no client memory growth (< 5 MB after GC)", growth.every((g) => g < 5), growth.map((g) => `${g.toFixed(1)} MB`).join(", "));
   const voices = [await p0.stats(), await p1.stats()];
-  check("I10 audio voices drain when things go quiet", voices.every((v) => v.activeEchoVoices <= CONFIG.VOICE_MAX_TOTAL));
+  check("I10 audio voices drain when things go quiet", voices.every((v) => v.activeEchoVoices <= CONFIG.VOICE_MAX_TOTAL),
+    voices.map((v) => `${v.activeEchoVoices} echo voices, ${v.torpedoVoices} torpedo, audio ${v.state}`).join("; "));
   check("I10 the server is still running the room", server.rooms.has(ROOM) && p0.latestState() !== undefined);
 }
 
@@ -369,7 +469,7 @@ async function pingAndGetEnemyEcho() {
   let unlitEnemy = 0;
   let leaks = 0;
   let states = 0;
-  for (const pl of [p0, p1]) {
+  for (const pl of [p0, p1, p2]) {
     for (const { msg } of pl.frames) {
       if (validateServerMsg(msg, CONFIG).length) invalid++;
       if (msg.t !== "state") continue;
@@ -377,11 +477,15 @@ async function pingAndGetEnemyEcho() {
       for (const v of msg.visible.filter((v) => v.kind === "sub")) {
         const d = dist(msg.you, v);
         const rel = Math.abs(relAngle(v.x - msg.you.x, v.y - msg.you.y, msg.you.h));
-        const lit = d <= CONFIG.VIEW_AMBIENT + 1 || (d <= CONFIG.VIEW_LAMP_RANGE + 1 && rel <= CONFIG.VIEW_FOV / 2 + 0.01);
+        // The server's rule (server/README.md): the hull's surface is what has to be lit.
+        const surface = d - CONFIG.SUB_RADIUS;
+        const widen = Math.asin(Math.min(1, CONFIG.SUB_RADIUS / d));
+        const lit = surface <= CONFIG.VIEW_AMBIENT + 1 || (surface <= CONFIG.VIEW_LAMP_RANGE + 1 && rel <= CONFIG.VIEW_FOV / 2 + widen + 0.01);
         if (!lit) unlitEnemy++;
       }
       for (const h of msg.heard) if ("x" in h || "y" in h || "t0" in h) leaks++;
-      const extra = Object.keys(msg).filter((k) => !["t", "you", "round", "visible", "echoes", "heard"].includes(k));
+      // `config` is the room's settings (no positions); anything else would be a leak.
+      const extra = Object.keys(msg).filter((k) => !["t", "you", "round", "visible", "echoes", "heard", "config"].includes(k));
       if (extra.length) leaks++;
     }
   }

@@ -68,7 +68,7 @@ test("4. unknown input fields are ignored; out-of-range values are clamped", () 
   run(sim, 0.1);
 });
 
-test("31. sub vs rock: pushed out, speed 0, enemy hears a collision", () => {
+test("31. sub vs rock: pushed out, speed 0, one thump for each player", () => {
   const sim = placed({
     subs: [{ x: 300, y: 400, h: 0, speed: 50 }, { x: 600, y: 400, h: Math.PI }],
     rocks: [{ x: 340, y: 400, r: 20 }],
@@ -86,5 +86,40 @@ test("31. sub vs rock: pushed out, speed 0, enemy hears a collision", () => {
   assert.equal(hits.length, 1);
   // Bearing from the listener points west, toward the rock.
   approx(Math.abs(wrapAngle(hits[0].bearing - Math.PI)), 0, 0.01);
-  assert.equal(heardOf(rec[0], "collision").length, 0, "the colliding sub does not hear itself");
+  const own = heardOf(rec[0], "collision");
+  assert.equal(own.length, 1, "the colliding sub hears its own hull hit the rock, once");
+  approx(own[0].bearing, 0, 0.01, "from the rock, dead ahead");
+
+  // Pushing against the rock afterwards makes no more thumps.
+  sim.setInput(0, { turn: 0, thrust: 1 });
+  const more = run(sim, 3);
+  assert.equal(heardOf(more[0], "collision").length, 0, "no repeat while touching");
+  assert.equal(heardOf(more[1], "collision").length, 0);
+
+  // Backing off and hitting it again is a new thump.
+  sim.setInput(0, { turn: 0, thrust: -1 });
+  run(sim, 1);
+  sim.setInput(0, { turn: 0, thrust: 1 });
+  const again = run(sim, 3);
+  assert.equal(heardOf(again[0], "collision").length, 1, "a new hit after backing off");
+});
+
+test("31b. a harder hit is a louder thump; a gentle nudge is silent", () => {
+  const hit = (speed) => {
+    const sim = placed({ subs: [{ x: 300, y: 400, h: 0, speed }, { x: 600, y: 400, h: Math.PI }], rocks: [{ x: 340, y: 400, r: 20 }] });
+    const rec = run(sim, 2);
+    return { own: heardOf(rec[0], "collision"), other: heardOf(rec[1], "collision") };
+  };
+  const fast = hit(50);
+  const slow = hit(12);
+  assert.ok(fast.own[0].strength > slow.own[0].strength, `${fast.own[0].strength} > ${slow.own[0].strength}`);
+  assert.ok(fast.other[0].strength > slow.other[0].strength);
+  assert.equal(hit(2).own.length, 0, "a 2 u/s touch makes no sound");
+});
+
+test("31c. two subs bumping: one thump each, heard by both", () => {
+  const sim = placed({ subs: [{ x: 300, y: 400, h: 0, speed: 30 }, { x: 330, y: 400, h: Math.PI, speed: 30 }] });
+  const rec = run(sim, 2);
+  assert.equal(heardOf(rec[0], "collision").length, 1);
+  assert.equal(heardOf(rec[1], "collision").length, 1);
 });
