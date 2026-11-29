@@ -8,7 +8,8 @@ import { CONFIG, withOverrides } from "../shared/config.js";
 import { wsUrl, parseConnectQuery } from "../shared/protocol.js";
 import { liveFrame } from "./lib/scene-model.js";
 import { formatTime } from "./hud.js";
-import { matchSeats, seatName, winnerText, namesFrom, winsLine } from "./lib/lobby-model.js";
+import { matchSeats, seatName, winnerText, namesFrom, winsLine, sunkText } from "./lib/lobby-model.js";
+import { renderNews } from "./news.js";
 import { createNet } from "./net.js";
 import { createOverview } from "./scene/overview.js";
 import { createReveal } from "./reveal.js";
@@ -22,6 +23,8 @@ const phaseEl = document.querySelector(".spec-head .phase");
 document.querySelector(".spec-head .join").href = `./?room=${encodeURIComponent(room)}`;
 
 let full = null;
+const seenSunk = new Set();
+const news = [];
 let lastResult = null;
 let liveCfg = CONFIG;
 let liveCfgKey = "{}";
@@ -65,6 +68,14 @@ function frame() {
   const now = performance.now() / 1000;
   const rd = full?.round;
   const names = namesFrom(full?.lobby);
+  // Sinkings: the stream repeats recent ones for a few seconds; show each once, timed locally.
+  for (const e of full?.sunk ?? []) {
+    if (!seenSunk.has(e.at)) {
+      seenSunk.add(e.at);
+      news.push({ ...e, at: now, key: e.at });
+    }
+  }
+  renderNews(document.getElementById("news"), news, now, (n) => sunkText(n, null, names));
   if (rd?.phase === "wait") {
     // Between matches: who is in the lobby and who is ready.
     const here = (full.lobby?.players ?? []).filter((p) => p.connected);

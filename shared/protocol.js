@@ -21,7 +21,7 @@ export const RESERVED = Object.freeze({
 });
 
 export const CLIENT_TYPES = Object.freeze(["input", "ping", "fire", "ready", "name"]);
-export const SERVER_TYPES = Object.freeze(["state", "result", "full", "lobby"]);
+export const SERVER_TYPES = Object.freeze(["state", "result", "full", "lobby", "sunk"]);
 
 // --- Controls (PARTS.md 1.2): exactly four actions ---
 // Keys are KeyboardEvent.code values, so the layout does not matter.
@@ -200,5 +200,7 @@ export function validateServerMsg(m, cfg) {
   if (m.t === "result") return validateResult(m);
   if (m.t === "full") return validateFull(m);
   if (m.t === "lobby") return validateLobby(m);
+  // A sub went down: {t:"sunk", victim: seat, killer: seat|null} (null: it left the game).
+  if (m.t === "sunk") return Number.isInteger(m.victim) && (m.killer === null || Number.isInteger(m.killer)) ? [] : ["sunk needs victim and killer seats"];
   return [`unknown server type ${JSON.stringify(m.t)}`];
 }

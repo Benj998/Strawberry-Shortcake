@@ -199,3 +199,13 @@ test("match wins are counted per player across best-of-3s (until the server rest
   const lobby = sim.lobby(0);
   assert.deepEqual(lobby.players.map((p) => [p.name, p.wins]), [["Ana", 2], ["Ben", 1]]);
 });
+
+test("everyone connected is told who sank whom (and spectators see it in full.sunk)", () => {
+  const sim = lobbyOf(3);
+  runAll(sim, cfg.COUNTDOWN + 0.2);
+  sim.debugPlace({ subs: [{ x: 300, y: 400, h: 0 }, { x: 400, y: 400, h: 0 }, { x: 800, y: 600, h: 0 }] });
+  sim.fire(0);
+  const rec = runAll(sim, 1.5);
+  for (const i of [0, 1, 2]) assert.deepEqual(ofType(rec[i], "sunk"), [{ t: "sunk", victim: 1, killer: 0 }], `seat ${i}`);
+  assert.deepEqual(sim.snapshot().sunk.map((e) => [e.victim, e.killer]), [[1, 0]]);
+});

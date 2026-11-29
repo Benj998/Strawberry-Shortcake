@@ -205,3 +205,10 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 #outcome.draw .outcome-title { color: var(--text); }
 @keyframes outcome-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes outcome-pop { from { transform: scale(0.6); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+
+/* --- "X sunk Y" popups: small, top-left under the minimap, never in the way ----------------- */
+#news { position: fixed; z-index: 12; left: var(--gap); top: calc(var(--gap) + 20vh + 1em); display: grid; gap: 0.4em; pointer-events: none; }
+#news .item { padding: 0.35em 0.9em; border-radius: 6px; background: var(--glass-strong); border: 1px solid rgba(255, 122, 106, 0.5); color: var(--bad); font-weight: 700; animation: news-in 0.25s ease-out; transition: opacity 0.6s; }
+#news .item.fading { opacity: 0; }
+@keyframes news-in { from { transform: translateX(-12px); opacity: 0; } to { transform: none; opacity: 1; } }
+.page-spectate #news { top: calc(var(--gap) * 2 + 4.5em); }

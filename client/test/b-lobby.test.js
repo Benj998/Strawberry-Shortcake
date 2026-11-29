@@ -107,3 +107,28 @@ test("sunk: the spectator stream is kept for the watch view, and dropped when yo
   s = applyMessage(s, st(1)).state; // next round: afloat again
   assert.equal(s.watch, null);
 });
+
+test("sinkings: 'X sunk Y' popups, and everyone but the victim hears the boom", async () => {
+  const { sunkText } = await import("../lib/lobby-model.js");
+  const { createClient } = await import("../lib/client.js");
+  const { createAudioSpy } = await import("../../shared/audio-api.js");
+  const names = { 0: "Ana", 1: "Ben" };
+  assert.equal(sunkText({ victim: 1, killer: 0 }, 2, names), "Ana sunk Ben");
+  assert.equal(sunkText({ victim: 1, killer: 0 }, 0, names), "YOU sunk Ben");
+  assert.equal(sunkText({ victim: 0, killer: 2 }, 0, names), "P3 sunk YOU");
+  assert.equal(sunkText({ victim: 1, killer: null }, 0, names), "Ben sank");
+
+  const booms = (mySeat) => {
+    const spy = createAudioSpy();
+    spy.playDeath = () => spy.calls.push({ fn: "playDeath" });
+    const c = createClient({ audio: spy });
+    c.onMessage(lobby({ you: mySeat }));
+    c.onMessage({ t: "state", you: { x: 0, y: 0, h: 0, speed: 0, hp: 1, cdPing: 0, cdTorp: 0, seat: mySeat }, round: { n: 1, scores: [0, 0, 0, 0], phase: "play", timeLeft: 9, shrink: 0, bounds: { x0: 0, y0: 0, x1: 1200, y1: 800 } }, visible: [], echoes: [], heard: [] });
+    c.onMessage({ t: "sunk", victim: 1, killer: 0 }, 5);
+    assert.equal(c.state.news.length, 1);
+    return spy.calls.filter((x) => x.fn === "playDeath").length;
+  };
+  assert.equal(booms(2), 1, "a bystander hears it");
+  assert.equal(booms(0), 1, "so does the shooter");
+  assert.equal(booms(1), 0, "the victim gets their own boom from going under, not a second one");
+});

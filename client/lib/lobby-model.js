@@ -90,6 +90,12 @@ export function winnerText(winner, me, names = {}) {
   return `${seatName(winner, names)} won the round`;
 }
 
+/** "Ana sunk Ben" (or "YOU sunk Ben", "Ana sunk YOU", "Ben sank" if they left). */
+export function sunkText({ victim, killer }, me, names = {}) {
+  const who = (s) => (s === me ? "YOU" : seatName(s, names));
+  return killer === null || killer === undefined ? `${who(victim)} sank` : `${who(killer)} sunk ${who(victim)}`;
+}
+
 /** "Ana 2 · Ben 1 · P3 0": matches won in this room, most first, for everyone connected. */
 export function winsLine(lobby) {
   const here = (lobby?.players ?? []).filter((p) => p.connected);
