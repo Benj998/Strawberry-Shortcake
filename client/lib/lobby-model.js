@@ -1,13 +1,22 @@
 // Pure models for the lobby panel and the free-for-all scoreboard (no DOM).
 //
-// The server sends {t:"lobby", you, phase:"lobby"|"match", players:[{seat, ready,
-// inMatch, connected}], min, max, scores} a few times a second. `you` is your seat,
-// or null when every seat is taken and you are only watching.
+// The server sends {t:"lobby", you, phase:"lobby"|"match", players:[{seat, name, wins,
+// ready, inMatch, connected}], min, max, scores} a few times a second. `you` is your
+// seat, or null when every seat is taken and you are only watching. `wins` counts
+// matches won in this room so far (kept by the server until it restarts).
 
 /** Seat colours, as CSS. Same order as the 3D views' PLAYER_COLORS. */
 export const SEAT_COLORS = Object.freeze(["#78e6ff", "#ff966e", "#a6f07c", "#e29cff"]);
 
-export const seatName = (seat) => `P${seat + 1}`;
+/** A seat's display name: the player's chosen name if we know it, else P1-P4. */
+export const seatName = (seat, names = {}) => names[seat] || `P${seat + 1}`;
+
+/** {seat: name} from a lobby message (empty if none). */
+export function namesFrom(lobby) {
+  const out = {};
+  for (const p of lobby?.players ?? []) if (p.name) out[p.seat] = p.name;
+  return out;
+}
 
 /**
  * What the lobby panel shows. Returns null when it should be hidden (you are
@@ -26,7 +35,8 @@ export function lobbyView(lobby) {
     .filter((p) => p.connected)
     .map((p) => ({
       seat: p.seat,
-      name: seatName(p.seat),
+      name: p.name || seatName(p.seat),
+      wins: p.wins ?? 0,
       color: SEAT_COLORS[p.seat] ?? "#ffffff",
       you: p.seat === me,
       ready: p.ready,
@@ -63,9 +73,9 @@ export function lobbyView(lobby) {
  * `seats` are the seats in the match (from the lobby); falls back to every seat
  * that has a score slot when the lobby is unknown.
  */
-export function scoreLine(scores, seats, me) {
+export function scoreLine(scores, seats, me, names = {}) {
   const list = seats?.length ? seats : scores.map((_, i) => i).slice(0, 2);
-  return list.map((s) => `${s === me ? "YOU" : seatName(s)} ${scores[s] ?? 0}`).join(" · ");
+  return list.map((s) => `${s === me ? "YOU" : seatName(s, names)} ${scores[s] ?? 0}`).join(" · ");
 }
 
 /** Seats in the current match, from the latest lobby message. */
@@ -74,8 +84,19 @@ export function matchSeats(lobby) {
 }
 
 /** Who won, in words, for a viewer at seat `me` (null for spectators). */
-export function winnerText(winner, me) {
+export function winnerText(winner, me, names = {}) {
   if (winner === null || winner === undefined) return "Draw";
-  if (me !== null && me !== undefined) return winner === me ? "You won the round" : `${seatName(winner)} won the round`;
-  return `${seatName(winner)} won the round`;
+  if (winner === me) return "You won the round";
+  return `${seatName(winner, names)} won the round`;
+}
+
+/** "Ana 2 · Ben 1 · P3 0": matches won in this room, most first, for everyone connected. */
+export function winsLine(lobby) {
+  const here = (lobby?.players ?? []).filter((p) => p.connected);
+  if (!here.some((p) => p.wins)) return "";
+  return here
+    .slice()
+    .sort((a, b) => (b.wins ?? 0) - (a.wins ?? 0))
+    .map((p) => `${p.name || seatName(p.seat)} ${p.wins ?? 0}`)
+    .join(" · ");
 }

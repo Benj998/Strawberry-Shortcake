@@ -11,6 +11,8 @@
   </head>
   <body class="page-player">
     <canvas id="view" class="fill" tabindex="0"></canvas>
+    <canvas id="watchview" class="fill" hidden></canvas>
+    <div id="watchview-labels" class="labels" hidden></div>
     <canvas id="overlay" class="fill" style="pointer-events: none"></canvas>
     <canvas id="minimap"></canvas>
     <div id="hud"></div>
@@ -20,7 +22,7 @@
     <button id="mute" hidden>Sound on</button>
     <div id="intro">
       <h1>SONAR</h1>
-      <p>Up to four submarines, one dark arena, last sub afloat wins. Your lamp lights a few metres; everything else is sound, and every sound is old.</p>
+      <p>Up to four submarines, one dark arena, last sub afloat wins. Your lamp lights a few metres; everything else is sound, and every sound tells you where things were.</p>
       <p>
         <kbd>A</kbd>/<kbd>D</kbd> turn &nbsp; <kbd>W</kbd>/<kbd>S</kbd> forward / reverse (let go to coast to a stop)<br />
         <kbd>Space</kbd> ping &nbsp; <kbd>F</kbd> torpedo (straight ahead, along the crosshair) &nbsp; <kbd>Esc</kbd> settings
@@ -40,7 +42,9 @@
     <div id="lobby" class="panel" hidden>
       <h2 class="lobby-title"></h2>
       <p class="lobby-note"></p>
+      <label class="lobby-name">Your name <input id="name" maxlength="16" autocomplete="nickname" spellcheck="false" placeholder="P1" /></label>
       <ul class="lobby-players"></ul>
+      <p class="lobby-wins"></p>
       <p class="lobby-hint"></p>
       <div class="lobby-actions">
         <button id="ready">Ready</button>

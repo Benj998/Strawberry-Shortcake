@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { validateLobby } from "../../shared/protocol.js";
-import { lobbyView, scoreLine, matchSeats, winnerText, seatName, SEAT_COLORS } from "../lib/lobby-model.js";
+import { lobbyView, scoreLine, matchSeats, winnerText, seatName, SEAT_COLORS, namesFrom, winsLine } from "../lib/lobby-model.js";
 import { applyMessage, initialState, overlayFor } from "../state.js";
 
 const lobby = (over = {}) => ({
@@ -75,4 +75,35 @@ test("state: lobby messages are kept; going back to the lobby clears the old gam
   // Room full: the player page got a spectator stream.
   const full = applyMessage(initialState(), { t: "full", lobby: lobby({ you: null }) }).state;
   assert.equal(lobbyView(full.lobby).mode, "full");
+});
+
+test("names and match wins show up in the lobby, scores and winner text", () => {
+  const named = lobby({
+    players: [
+      { seat: 0, name: "Ana", wins: 2, ready: true, inMatch: false, connected: true },
+      { seat: 1, name: "P2", wins: 0, ready: false, inMatch: false, connected: true },
+      { seat: 2, name: "Cy", wins: 1, ready: true, inMatch: false, connected: true },
+    ],
+  });
+  const names = namesFrom(named);
+  assert.deepEqual(lobbyView(named).players.map((p) => [p.name, p.wins]), [["Ana", 2], ["P2", 0], ["Cy", 1]]);
+  assert.equal(scoreLine([1, 0, 2, 0], [0, 1, 2], 1, names), "Ana 1 · YOU 0 · Cy 2");
+  assert.equal(winnerText(2, 1, names), "Cy won the round");
+  assert.equal(seatName(3, names), "P4", "no name: P1-P4");
+  assert.equal(winsLine(named), "Ana 2 · Cy 1 · P2 0", "most wins first");
+  assert.equal(winsLine(lobby()), "", "nothing to show before anyone has won");
+});
+
+test("sunk: the spectator stream is kept for the watch view, and dropped when you are afloat again", () => {
+  const round = { n: 1, scores: [0, 0, 0, 0], phase: "play", timeLeft: 100, shrink: 0, bounds: { x0: 0, y0: 0, x1: 1200, y1: 800 } };
+  const st = (hp) => ({ t: "state", you: { x: 1, y: 2, h: 0, speed: 0, hp, cdPing: 0, cdTorp: 0, seat: 1 }, round, visible: [], echoes: [], heard: [] });
+  let s = applyMessage(initialState(), lobby({ phase: "match" })).state;
+  s = applyMessage(s, st(0)).state;
+  assert.match(overlayFor(s).text, /Sunk · watching/);
+  const full = { t: "full", spectating: true, subs: [], torpedoes: [], fish: [], rocks: [], rings: [], echoesHeard: [], round, lobby: lobby({ phase: "match" }) };
+  s = applyMessage(s, full).state;
+  assert.equal(s.watch, full);
+  assert.equal(s.lobby.you, 1, "still our seat (not 'room full')");
+  s = applyMessage(s, st(1)).state; // next round: afloat again
+  assert.equal(s.watch, null);
 });

@@ -26,7 +26,7 @@ test("controls: exactly four actions (six bindings), no key bound twice", () => 
     ["fire", "ping", "thrustBackward", "thrustForward", "turnLeft", "turnRight"]);
   const all = Object.values(KEY_BINDINGS).flat();
   assert.equal(new Set(all).size, all.length);
-  assert.deepEqual([...CLIENT_TYPES].sort(), ["fire", "input", "ping", "ready"]); // ready: the lobby, not a game control
+  assert.deepEqual([...CLIENT_TYPES].sort(), ["fire", "input", "name", "ping", "ready"]); // ready, name: the lobby, not game controls
 });
 
 test("client message validation", () => {

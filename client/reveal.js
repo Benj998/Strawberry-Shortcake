@@ -92,7 +92,7 @@ export function createReveal(root, { cfg = CONFIG } = {}) {
     get visible() {
       return !root.hidden;
     },
-    show(result, { myIndex = null, title = "Round over" } = {}) {
+    show(result, { myIndex = null, title = "Round over", names = {} } = {}) {
       titleEl.textContent = title;
       root.hidden = false;
       if (current?.result === result) return;
@@ -100,7 +100,7 @@ export function createReveal(root, { cfg = CONFIG } = {}) {
       if (!replay) return;
       const duration = replay.duration ?? replay.frames.at(-1).t;
       const speed = replaySpeed(duration, cfg.REPLAY_TARGET_S);
-      current = { result, replay, myIndex, clock: createReplayClock(duration, speed, now()), paused: false, pausedAt: 0 };
+      current = { result, replay, myIndex, names, clock: createReplayClock(duration, speed, now()), paused: false, pausedAt: 0 };
       speedEl.textContent = duration > 0 ? `· ×${speed.toFixed(speed < 10 ? 1 : 0)}` : "";
       playBtn.textContent = "❚❚";
       ensureOverview().then(() => {
@@ -114,14 +114,14 @@ export function createReveal(root, { cfg = CONFIG } = {}) {
     },
     frame(t = now()) {
       if (root.hidden || !current || !overview) return;
-      const { replay, clock, myIndex } = current;
+      const { replay, clock, myIndex, names } = current;
       const at = current.paused ? { t: current.pausedAt, done: false } : clock.at(t);
       const frame = replayFrameAt(replay, at.t, replay.C ?? cfg.C);
       if (replay.duration > 0) {
         scrub.value = String(at.t / replay.duration);
         clockEl.textContent = `${fmt(at.t)} / ${fmt(replay.duration)}`;
       }
-      const label = (i) => (i === myIndex ? "YOU" : `P${i + 1}`);
+      const label = (i) => (i === myIndex ? "YOU" : names[i] || `P${i + 1}`);
       overview.render(frame, t, cfg, { labelsFor: label });
     },
   };

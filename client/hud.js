@@ -4,7 +4,7 @@
 
 import { CONFIG } from "../shared/config.js";
 import { clamp } from "../shared/math.js";
-import { scoreLine, matchSeats } from "./lib/lobby-model.js";
+import { scoreLine, matchSeats, namesFrom } from "./lib/lobby-model.js";
 
 /** Fraction of a cooldown still to wait, clamped to [0, 1] (0 = ready). */
 export function cooldownFraction(remaining, total) {
@@ -49,7 +49,7 @@ export function cooldownLabel(name, key, remaining) {
 export function hudModel(state, overlay, you, nearestEdge, now = 0, cfg = CONFIG) {
   const round = state.round;
   const out = { visible: !!you, bars: [], speed: null, score: null, timer: null, warnings: [], banner: null };
-  if (you) {
+  if (you && you.hp > 0) { // sunk: no cooldowns or speed to show while you watch
     out.bars = [
       { id: "ping", fill: 1 - cooldownFraction(you.cdPing, cfg.PING_COOLDOWN), ...cooldownLabel("PING", "Space", you.cdPing) },
       { id: "torp", fill: 1 - cooldownFraction(you.cdTorp, cfg.TORP_COOLDOWN), ...cooldownLabel("TORPEDO", "F", you.cdTorp) },
@@ -58,7 +58,7 @@ export function hudModel(state, overlay, you, nearestEdge, now = 0, cfg = CONFIG
   }
   if (round) {
     // Everyone in the match: "YOU 1 · P2 0 · P3 1".
-    out.score = scoreLine(round.scores, matchSeats(state.lobby), state.myIndex);
+    out.score = scoreLine(round.scores, matchSeats(state.lobby), state.myIndex, namesFrom(state.lobby));
     out.round = round.n;
     out.timer = formatTime(round.timeLeft);
     if (round.phase === "play") {

@@ -3,8 +3,8 @@
 // file only connects them to the 3D view, the HTML HUD, the replay and settings.
 
 import { CONFIG, withOverrides } from "../shared/config.js";
-import { wsUrl, parseConnectQuery, msgReady } from "../shared/protocol.js";
-import { lobbyView } from "./lib/lobby-model.js";
+import { wsUrl, parseConnectQuery, msgReady, msgName } from "../shared/protocol.js";
+import { lobbyView, winsLine, namesFrom, seatName } from "./lib/lobby-model.js";
 import { missingAudioExports } from "../shared/audio-api.js";
 import { createClient, silentAudio } from "./lib/client.js";
 import { GAME_KEYS } from "./lib/input.js";
@@ -17,6 +17,8 @@ import { drawOverlay } from "./overlay.js";
 import { minimapFromState, minimapSize, drawMinimap } from "./minimap.js";
 import { createReveal } from "./reveal.js";
 import { createSettings } from "./settings.js";
+import { createOverview } from "./scene/overview.js";
+import { liveFrame } from "./lib/scene-model.js";
 
 const params = new URLSearchParams(location.search);
 const { room, role } = parseConnectQuery(location.search);
@@ -102,9 +104,32 @@ function connect() {
     onStatus: (s) => {
       statusEl.textContent = s === "open" ? "" : s === "connecting" ? "connecting…" : "connection lost, reconnecting…";
       if (s !== "open") client.onDisconnect();
+      else if (savedName()) net.send(msgName(savedName())); // (re)connected: tell the room who we are
     },
   });
 }
+
+// --- Your name: typed in the lobby, remembered by this browser, sent to the room.
+const nameInput = document.getElementById("name");
+function savedName() {
+  try {
+    return localStorage.getItem("sonar-name") ?? "";
+  } catch {
+    return "";
+  }
+}
+nameInput.value = savedName();
+function saveName() {
+  const name = nameInput.value.trim().slice(0, 16);
+  try {
+    localStorage.setItem("sonar-name", name);
+  } catch {}
+  net?.send(msgName(name));
+}
+nameInput.addEventListener("change", saveName);
+nameInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") nameInput.blur(); // blur fires "change"
+});
 
 const spectate = () => location.assign(`spectate.html?room=${encodeURIComponent(room)}`);
 document.getElementById("watch").addEventListener("click", spectate);
@@ -144,13 +169,14 @@ muteBtn.addEventListener("click", () => {
 });
 
 addEventListener("keydown", (e) => {
+  if (e.target instanceof HTMLInputElement) return; // typing a name, not steering
   if (e.code === "Enter" && !lobbyEl.hidden && !e.repeat) return toggleReady();
   if (!GAME_KEYS.has(e.code) || settings.open) return;
   e.preventDefault();
   client.onKeyDown(e.code, nowS(), e.repeat);
 });
 addEventListener("keyup", (e) => {
-  if (!GAME_KEYS.has(e.code)) return;
+  if (!GAME_KEYS.has(e.code) || e.target instanceof HTMLInputElement) return;
   e.preventDefault();
   client.onKeyUp(e.code, nowS());
 });
@@ -203,6 +229,12 @@ function renderLobby(view) {
       name.className = "name";
       name.style.color = p.color;
       name.textContent = p.you ? `${p.name} (you)` : p.name;
+      if (p.wins) {
+        const wins = document.createElement("span");
+        wins.className = "wins";
+        wins.textContent = `${p.wins} ${p.wins === 1 ? "match" : "matches"} won`;
+        name.append(wins);
+      }
       const status = document.createElement("span");
       status.className = p.status.replace(" ", "-");
       status.textContent = p.status;
@@ -210,9 +242,33 @@ function renderLobby(view) {
       return li;
     }),
   );
+  const wins = winsLine(client.state.lobby);
+  lobbyEl.querySelector(".lobby-wins").textContent = wins ? `Matches won so far: ${wins}` : "";
+  const me = view.players.find((p) => p.you);
+  if (me) nameInput.placeholder = seatName(me.seat);
+  lobbyEl.querySelector(".lobby-name").hidden = view.mode === "full";
   readyBtn.hidden = !view.canReady;
   readyBtn.textContent = view.ready ? "Ready ✓ (click to cancel)" : "Ready";
   readyBtn.classList.toggle("on", view.ready);
+}
+
+// --- Sunk: watch the rest of the round from above (the server sends you the full truth now).
+const watchCanvas = document.getElementById("watchview");
+const watchLabels = document.getElementById("watchview-labels");
+let watchView = null; // created the first time you are sunk
+function renderWatch(state, now) {
+  const watching = !!state.watch && state.you?.hp <= 0 && state.round?.phase === "play";
+  watchCanvas.hidden = watchLabels.hidden = !watching;
+  if (!watching) return false;
+  if (!watchView) {
+    watchView = createOverview(watchCanvas, { interactive: true, labels: watchLabels, cfg: CONFIG });
+    watchCanvas.addEventListener("dblclick", () => watchView.frameArena());
+  }
+  watchView.resize(size.W, size.H);
+  const names = namesFrom(state.lobby);
+  const label = (seat) => (seat === state.myIndex ? "YOU (sunk)" : seatName(seat, names));
+  watchView.render(liveFrame(state.watch, liveCfg.C), now, liveCfg, { labelsFor: label });
+  return true;
 }
 
 function frame() {
@@ -221,6 +277,7 @@ function frame() {
   client.onFrame(now);
   const state = client.state;
   renderLobby(lobbyView(state.lobby));
+  const watching = renderWatch(state, now);
   const { W, H, dpr } = size;
   const t0 = performance.now();
 
@@ -236,7 +293,7 @@ function frame() {
   // Minimap: only you, round.bounds and your own echoes' flash points go in.
   mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   mctx.clearRect(0, 0, miniCanvas.width, miniCanvas.height);
-  miniCanvas.hidden = !(state.you && state.round);
+  miniCanvas.hidden = !(state.you && state.round) || watching;
   if (state.you && state.round) {
     if (state.round.shrink > 0) shrinkStartedAt ??= now;
     else shrinkStartedAt = null;
@@ -262,7 +319,7 @@ function frame() {
     }
   }
   if (!outcome && overlay.reveal && state.result) {
-    reveal.show(state.result, { myIndex: state.myIndex, title: overlay.text });
+    reveal.show(state.result, { myIndex: state.myIndex, title: overlay.text, names: namesFrom(state.lobby) });
     reveal.frame(now);
   } else if (reveal.visible) reveal.hide();
 
