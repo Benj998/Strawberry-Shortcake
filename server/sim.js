@@ -30,6 +30,7 @@ const COLLISION_MIN_IMPACT = 3; // u/s: gentler touches make no sound
 const CONTACT_SLOP = 2; // units: still "touching" this far out, so resting contact never re-triggers
 const LOBBY_EVERY = 6; // ticks between lobby messages (5 Hz), plus one on every change
 const ANGLERS = [1, 2]; // angler fish per round
+const NAME_MAX = 16; // characters in a player name
 const RING_KEEP = 5; // s a ping ring stays in the spectator stream
 const ECHO_HEARD_KEEP = 5; // s an enemy echo stays in the spectator stream
 const PATH_STEP = 0.25; // s between recorded torpedo path points
@@ -106,6 +107,7 @@ export function applyClientMsg(sim, i, m) {
   if (m.t === "ping") return sim.ping(i);
   if (m.t === "fire") return sim.fire(i);
   if (m.t === "ready") return sim.setReady(i, m.ready === true);
+  if (m.t === "name") return sim.setName(i, m.name);
   return false;
 }
 
@@ -124,7 +126,11 @@ export function createSim({ seed = 1, config = CONFIG, connected = [] } = {}) {
   const pending = Array.from({ length: N }, () => ({ echoes: [], heard: [] }));
   // offSince is set only by a real disconnect, so a never-connected seat never forfeits.
   // ready: clicked Ready in the lobby. inMatch: has a sub in the current match.
-  const seats = Array.from({ length: N }, (_, i) => ({ on: !!connected[i], offSince: null, ready: false, inMatch: false }));
+  // name: what the player calls themselves ("" until they set one).
+  const seats = Array.from({ length: N }, (_, i) => ({ on: !!connected[i], offSince: null, ready: false, inMatch: false, name: "" }));
+  // Matches won, by player name, for as long as this room lives (not saved anywhere).
+  const matchWins = new Map();
+  const displayName = (i) => seats[i].name || `P${i + 1}`;
   let lobbyDirty = true;
 
   const makeSub = (i) => ({
@@ -259,6 +265,24 @@ export function createSim({ seed = 1, config = CONFIG, connected = [] } = {}) {
     round.n = 1;
     round.scores = new Array(N).fill(0);
     round.matchOver = false;
+    round.credited = false;
+  }
+
+  /** The match is over: one more match win for whoever won it (once). */
+  function creditMatch(winner) {
+    if (round.credited) return;
+    round.credited = true;
+    if (winner === null || winner === undefined) return;
+    const key = displayName(winner);
+    matchWins.set(key, (matchWins.get(key) ?? 0) + 1);
+    lobbyDirty = true;
+  }
+
+  /** A sunk sub is gone for everyone else: no echo, no sighting, no collisions. */
+  function sink(s) {
+    s.hp = 0;
+    s.speed = s.vx = s.vy = 0;
+    registry.remove(s);
   }
 
   /** Lobby -> match: everyone connected and ready plays. Ready flags reset for next time. */
@@ -315,7 +339,14 @@ export function createSim({ seed = 1, config = CONFIG, connected = [] } = {}) {
       you,
       phase: round.phase === "wait" ? "lobby" : "match",
       players: seats
-        .map((st, seat) => ({ seat, ready: st.ready, inMatch: st.inMatch, connected: st.on }))
+        .map((st, seat) => ({
+          seat,
+          name: displayName(seat),
+          wins: matchWins.get(displayName(seat)) ?? 0, // matches won in this room so far
+          ready: st.ready,
+          inMatch: st.inMatch,
+          connected: st.on,
+        }))
         .filter((p) => p.connected || p.inMatch),
       min: cfg.MIN_PLAYERS ?? 2,
       max: N,
@@ -688,7 +719,7 @@ export function createSim({ seed = 1, config = CONFIG, connected = [] } = {}) {
 
   /** Subs bump apart; the first touch between two subs is one thump for both. */
   function separateSubs() {
-    const list = inMatch();
+    const list = inMatch().filter((s) => s.hp > 0); // a sunk sub is gone
     for (let i = 0; i < list.length; i++) {
       for (let j = i + 1; j < list.length; j++) {
         const a = list[i];
@@ -733,6 +764,7 @@ export function createSim({ seed = 1, config = CONFIG, connected = [] } = {}) {
     if (round.phase === "over") return;
     if (winner !== null) round.scores[winner]++;
     round.matchOver = round.scores.some((s) => s >= cfg.ROUNDS_TO_WIN);
+    if (round.matchOver) creditMatch(winner);
     setPhase("over");
     const players = inMatch();
     lastResult = {
@@ -803,7 +835,7 @@ export function createSim({ seed = 1, config = CONFIG, connected = [] } = {}) {
     for (const e of others) e.update(dt, ctx);
     const kills = updateTorpedoes(dt);
     recordFrame();
-    for (const k of kills) subs[k.victim].hp = 0;
+    for (const k of kills) sink(subs[k.victim]);
     if (kills.length > 0) checkRoundOver();
     else if (time - round.playStart >= ROUND_TIME - EPS) endRound(null);
   }
@@ -819,7 +851,7 @@ export function createSim({ seed = 1, config = CONFIG, connected = [] } = {}) {
       // A player gone too long is out of the round (their sub sinks).
       for (const s of players) {
         const st = seats[s.player];
-        if (!st.on && st.offSince !== null && s.hp > 0 && time - st.offSince >= cfg.DISCONNECT_FORFEIT - EPS) s.hp = 0;
+        if (!st.on && st.offSince !== null && s.hp > 0 && time - st.offSince >= cfg.DISCONNECT_FORFEIT - EPS) sink(s);
       }
       if (round.phase === "play") checkRoundOver();
       // If only one player is left in the room, the match is theirs.
@@ -827,6 +859,7 @@ export function createSim({ seed = 1, config = CONFIG, connected = [] } = {}) {
       if (round.phase === "over" && stillHere.length < 2) {
         round.matchOver = true;
         if (lastResult) lastResult.matchOver = true;
+        creditMatch(stillHere[0]?.player ?? null);
       }
       if (round.phase !== "countdown") return;
     }
@@ -871,6 +904,8 @@ export function createSim({ seed = 1, config = CONFIG, connected = [] } = {}) {
       const msg = buildState(i);
       if (sendConfig) msg.config = { ...overrides };
       push(i, msg);
+      // Sunk: you are out of the round, so you may watch the whole truth until it ends.
+      if (subs[i].hp <= 0 && round.phase === "play") push(i, { ...snapshot(), lobby: lobbyInfo(i), spectating: true });
     }
   }
 
@@ -941,10 +976,21 @@ export function createSim({ seed = 1, config = CONFIG, connected = [] } = {}) {
       st.offSince = on ? null : time;
       if (!on) {
         st.ready = false;
+        st.name = ""; // whoever takes this seat next names themselves (a refreshed tab re-sends its name)
         subs[i].turn = 0;
         subs[i].thrust = 0;
       }
       lobbyDirty = true;
+    },
+    /** Lobby (or any time): what this seat wants to be called. Trimmed, printable, at most NAME_MAX. */
+    setName(i, name) {
+      const st = seats[i];
+      if (!st || typeof name !== "string") return false;
+      const clean = name.replace(/[^\p{L}\p{N} _.'!?-]/gu, "").trim().slice(0, NAME_MAX);
+      if (clean === st.name) return true;
+      st.name = clean;
+      lobbyDirty = true;
+      return true;
     },
     /** Lobby: a connected seat says it is (or is no longer) ready to play. */
     setReady(i, ready) {

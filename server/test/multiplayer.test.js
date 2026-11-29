@@ -141,3 +141,61 @@ test("angler fish: one or two per round, a fish with variant 'angler' in visible
   assert.equal(seen?.kind, "fish");
   assert.equal(seen?.variant, "angler");
 });
+
+test("a sunk sub is gone for everyone else: no echo, no sighting, and its player watches the full truth", () => {
+  // Seat 1 sits 100 ahead of seat 0 and gets sunk; seat 2 is right next to where it was.
+  const sim = placed({ subs: [{ x: 300, y: 400, h: 0 }, { x: 400, y: 400, h: 0 }, { x: 400, y: 420, h: -Math.PI / 2 }] });
+  sim.fire(0);
+  runAll(sim, 1.5);
+  assert.equal(sim.debug.subs[1].hp, 0);
+  assert.equal(sim.phase, "play");
+  // Seat 2 (20 units away, facing it) no longer sees it, and seat 0's ping gets no echo from it.
+  sim.ping(0);
+  const rec = runAll(sim, 1.5);
+  const states2 = ofType(rec[2], "state");
+  assert.ok(states2.every((m) => !m.visible.some((v) => v.kind === "sub" && v.player === 1)), "not visible");
+  const echoes0 = ofType(rec[0], "state").flatMap((m) => m.echoes);
+  assert.ok(!echoes0.some((e) => Math.abs(e.x - 400) < 3 && Math.abs(e.y - 400) < 3), "no echo from the wreck");
+  // The sunk player gets the whole truth (spectator stream) while the round goes on; the others don't.
+  const watch = ofType(rec[1], "full");
+  assert.ok(watch.length > 30 && watch.every((m) => m.spectating === true && m.lobby.you === 1));
+  assert.equal(ofType(rec[0], "full").length, 0);
+});
+
+test("names: set in the lobby, cleaned up, shown in lobby messages, cleared when the seat empties", () => {
+  const sim = lobbyOf(2, { ready: 0 });
+  assert.equal(sim.setName(0, "  Ana <b>!</b>  "), true);
+  sim.setName(1, "a-very-long-name-that-goes-on");
+  const lobby = ofType(runAll(sim, 0.3)[0], "lobby").at(-1);
+  assert.deepEqual(lobby.players.map((p) => p.name), ["Ana b!b", "a-very-long-name"]);
+  sim.setConnected(0, false);
+  sim.setConnected(0, true);
+  assert.equal(ofType(runAll(sim, 0.3)[0], "lobby").at(-1).players[0].name, "P1", "a new occupant starts unnamed");
+});
+
+test("match wins are counted per player across best-of-3s (until the server restarts)", () => {
+  const sim = lobbyOf(2);
+  sim.setName(0, "Ana");
+  sim.setName(1, "Ben");
+  const winMatch = (killer) => {
+    for (let i = 0; i < 400 && sim.phase !== "wait"; i++) runAll(sim, 0.1); // to the lobby
+    sim.setReady(0, true);
+    sim.setReady(1, true);
+    for (let round = 0; round < 2; round++) {
+      for (let i = 0; i < 200 && sim.phase !== "play"; i++) runAll(sim, 0.1);
+      const subs = [];
+      subs[killer] = { x: 300, y: 400, h: 0 };
+      subs[1 - killer] = { x: 400, y: 400, h: 0 };
+      sim.debugPlace({ subs });
+      sim.fire(killer);
+      runAll(sim, 1.5);
+    }
+  };
+  runAll(sim, 0.2);
+  winMatch(0);
+  winMatch(0);
+  winMatch(1);
+  for (let i = 0; i < 400 && sim.phase !== "wait"; i++) runAll(sim, 0.1);
+  const lobby = sim.lobby(0);
+  assert.deepEqual(lobby.players.map((p) => [p.name, p.wins]), [["Ana", 2], ["Ben", 1]]);
+});

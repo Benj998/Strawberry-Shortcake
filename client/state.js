@@ -12,7 +12,7 @@
 import { CONFIG } from "../shared/config.js";
 import { bearing, dist } from "../shared/math.js";
 import { AUDIO_API, HEARD_TO_AUDIO } from "../shared/audio-api.js";
-import { winnerText, scoreLine, matchSeats } from "./lib/lobby-model.js";
+import { winnerText, scoreLine, matchSeats, namesFrom } from "./lib/lobby-model.js";
 
 /** How long an echo's flash stays on the minimap (it fades quickly). */
 export const ECHO_FLASH_S = 1.2;
@@ -30,6 +30,7 @@ export function initialState() {
     receivedAt: 0,
     myIndex: null, // our seat (you.seat from the server; scores and colours are per seat)
     lobby: null, // the latest lobby message
+    watch: null, // while you are sunk: the latest full-truth message, for the spectator view
     echoFlashes: [], // [{x, y, at}] recent echo points, for the minimap flash only
   };
 }
@@ -83,6 +84,7 @@ export function applyMessage(state, msg, now = 0) {
       visible: Array.isArray(msg.visible) ? msg.visible : [],
       receivedAt: now,
       myIndex: Number.isInteger(msg.you?.seat) ? msg.you.seat : state.myIndex,
+      watch: msg.you?.hp > 0 ? null : state.watch, // afloat again (next round): stop watching
       echoFlashes: [
         ...state.echoFlashes.filter((f) => now - f.at < ECHO_FLASH_S),
         ...(msg.echoes ?? []).map((e) => ({ x: e.x, y: e.y, at: now })),
@@ -109,7 +111,9 @@ export function applyMessage(state, msg, now = 0) {
     return { state: { ...state, lobby: msg }, audioCalls: [] };
   }
 
-  // A `full` message on the player page: every seat was taken, so we are watching.
+  // A `full` message on the player page: you were sunk and are watching the rest of
+  // the round (spectating: true), or every seat was taken so you can only watch.
+  if (msg.t === "full" && msg.spectating) return { state: { ...state, watch: msg, lobby: msg.lobby ?? state.lobby }, audioCalls: [] };
   if (msg.t === "full" && msg.lobby) return { state: { ...state, lobby: { ...msg.lobby, you: null } }, audioCalls: [] };
 
   return { state, audioCalls: [] };
@@ -134,9 +138,10 @@ export function outcomeFor(state, now = 0, holdS = OUTCOME_HOLD_S) {
   const title = { win: "YOU WIN", lose: "YOU LOSE", draw: "DRAW" }[kind];
   const scores = r.scores ?? state.round.scores;
   const seats = r.truth?.subs?.map((s, i) => s.player ?? i) ?? matchSeats(state.lobby);
-  const score = scoreLine(scores, seats, mine);
+  const names = namesFrom(state.lobby);
+  const score = scoreLine(scores, seats, mine, names);
   let detail = `Round ${state.round.n} · ${score}`;
-  if (kind === "lose") detail = `${winnerText(w, mine)} · ${score}`;
+  if (kind === "lose") detail = `${winnerText(w, mine, names)} · ${score}`;
   if (r.matchOver && kind !== "draw") detail = `${kind === "win" ? "Match won" : "Match lost"} · ${score}`;
   return { kind, title, detail };
 }
@@ -154,9 +159,9 @@ export function overlayFor(state, now = 0, cfg = CONFIG) {
     return { kind: "countdown", text: String(n), reveal: false };
   }
   if (phase === "over") {
-    const text = state.result ? winnerText(state.result.winner, state.myIndex) : "Round over";
+    const text = state.result ? winnerText(state.result.winner, state.myIndex, namesFrom(state.lobby)) : "Round over";
     return { kind: "over", text, reveal: true };
   }
-  if (state.you && state.you.hp <= 0) return { kind: "sunk", text: "Sunk", reveal: false };
+  if (state.you && state.you.hp <= 0) return { kind: "sunk", text: "Sunk · watching the rest of the round", reveal: false };
   return { kind: null, text: "", reveal: false };
 }

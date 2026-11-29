@@ -51,8 +51,8 @@ export const CONFIG = Object.freeze({
   ROCK_RADIUS: [20, 60],
   WRECK_COUNT: [1, 2],
   WRECK_RADIUS: [50, 80],
-  FISH_SCHOOLS: [3, 5],
-  FISH_PER_SCHOOL: [6, 10],
+  FISH_SCHOOLS: [6, 9], // more life in the water (was 3-5 schools of 6-10)
+  FISH_PER_SCHOOL: [8, 13],
   FISH_RADIUS: 3,
   FISH_SPEED: 15,
 

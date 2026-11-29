@@ -158,6 +158,12 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 .lobby-players .name { font-weight: 700; }
 .lobby-players .ready { color: var(--ok); }
 .lobby-players .not-ready, .lobby-players .waiting { color: var(--muted); }
+.lobby-players .wins { color: var(--muted); font-size: 0.85em; margin-left: 0.6em; font-weight: 400; }
+.lobby-name { display: flex; gap: 0.6em; align-items: center; justify-content: center; margin: 0.6em 0 0.2em; color: var(--muted); }
+.lobby-name input { font: inherit; color: var(--text); background: rgba(0, 20, 28, 0.8); border: 1px solid var(--line); border-radius: 6px; padding: 0.3em 0.6em; width: 12em; }
+.lobby-wins { font-size: 0.9em; }
+#watchview { z-index: 1; }
+#watchview-labels { z-index: 2; }
 .lobby-actions { display: flex; gap: 0.8em; justify-content: center; flex-wrap: wrap; margin-top: 0.6em; }
 #ready { font-size: 1.2em; padding: 0.5em 1.8em; color: #001218; background: var(--accent); border: 0; font-weight: 700; }
 #ready.on { background: var(--ok); }

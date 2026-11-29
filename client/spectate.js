@@ -8,7 +8,7 @@ import { CONFIG, withOverrides } from "../shared/config.js";
 import { wsUrl, parseConnectQuery } from "../shared/protocol.js";
 import { liveFrame } from "./lib/scene-model.js";
 import { formatTime } from "./hud.js";
-import { matchSeats, seatName, winnerText } from "./lib/lobby-model.js";
+import { matchSeats, seatName, winnerText, namesFrom, winsLine } from "./lib/lobby-model.js";
 import { createNet } from "./net.js";
 import { createOverview } from "./scene/overview.js";
 import { createReveal } from "./reveal.js";
@@ -52,6 +52,9 @@ createNet({
   onStatus: (s) => (statusEl.textContent = s === "open" ? "" : `${s}…`),
 });
 
+/** Player names go into innerHTML for the coloured score line. */
+const escapeHtml = (t) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
 function resize() {
   overview.resize(innerWidth, innerHeight);
 }
@@ -61,16 +64,18 @@ resize();
 function frame() {
   const now = performance.now() / 1000;
   const rd = full?.round;
+  const names = namesFrom(full?.lobby);
   if (rd?.phase === "wait") {
     // Between matches: who is in the lobby and who is ready.
     const here = (full.lobby?.players ?? []).filter((p) => p.connected);
-    scoreEl.textContent = here.length ? `LOBBY  ${here.map((p) => `${seatName(p.seat)} ${p.ready ? "ready" : "…"}`).join(" · ")}` : "LOBBY  (nobody yet)";
-    phaseEl.textContent = "waiting for every player to be ready";
+    scoreEl.textContent = here.length ? `LOBBY  ${here.map((p) => `${seatName(p.seat, names)} ${p.ready ? "ready" : "…"}`).join(" · ")}` : "LOBBY  (nobody yet)";
+    const wins = winsLine(full.lobby);
+    phaseEl.textContent = wins ? `matches won: ${wins}` : "waiting for every player to be ready";
   } else if (rd) {
     const seats = matchSeats(full.lobby);
-    const scores = (seats.length ? seats : [0, 1]).map((s) => `<span class="p${s}">${seatName(s)} ${rd.scores[s] ?? 0}</span>`);
+    const scores = (seats.length ? seats : [0, 1]).map((s) => `<span class="p${s}">${escapeHtml(seatName(s, names))} ${rd.scores[s] ?? 0}</span>`);
     scoreEl.innerHTML = `ROUND ${rd.n} &nbsp; ${scores.join(" · ")} &nbsp; ${formatTime(rd.timeLeft)}`;
-    const won = lastResult && rd.phase === "over" ? winnerText(lastResult.winner, null) : "";
+    const won = lastResult && rd.phase === "over" ? winnerText(lastResult.winner, null, names) : "";
     phaseEl.textContent = rd.phase === "over" ? `round over · ${won}` : rd.phase;
   } else {
     scoreEl.textContent = "Waiting for the game…";
@@ -79,12 +84,12 @@ function frame() {
 
   // During the between-rounds pause, play the round's replay over the live view.
   if (rd?.phase === "over" && lastResult) {
-    const title = winnerText(lastResult.winner, null);
-    reveal.show(lastResult, { myIndex: null, title });
+    const title = winnerText(lastResult.winner, null, names);
+    reveal.show(lastResult, { myIndex: null, title, names });
     reveal.frame(now);
   } else {
     if (reveal.visible) reveal.hide();
-    overview.render(full ? liveFrame(full, liveCfg.C) : null, now, liveCfg);
+    overview.render(full ? liveFrame(full, liveCfg.C) : null, now, liveCfg, { labelsFor: (seat) => seatName(seat, names) });
   }
   requestAnimationFrame(frame);
 }

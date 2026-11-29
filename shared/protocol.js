@@ -20,7 +20,7 @@ export const RESERVED = Object.freeze({
   visibleKinds: ["decoy"],
 });
 
-export const CLIENT_TYPES = Object.freeze(["input", "ping", "fire", "ready"]);
+export const CLIENT_TYPES = Object.freeze(["input", "ping", "fire", "ready", "name"]);
 export const SERVER_TYPES = Object.freeze(["state", "result", "full", "lobby"]);
 
 // --- Controls (PARTS.md 1.2): exactly four actions ---
@@ -40,6 +40,8 @@ export const msgPing = () => ({ t: "ping" });
 export const msgFire = () => ({ t: "fire" });
 /** Lobby: "I am ready to start the next match" (or not). */
 export const msgReady = (ready = true) => ({ t: "ready", ready: !!ready });
+/** Lobby: "call me this" (the server trims it to 16 letters, digits and simple punctuation). */
+export const msgName = (name) => ({ t: "name", name: String(name ?? "") });
 
 // --- Connection URL ---
 /** Builds the ws URL path+query. `host` like "localhost:3000". */
@@ -95,6 +97,7 @@ export function validateClientMsg(m) {
     if (![-1, 0, 1].includes(m.thrust)) errs.push("input.thrust must be -1, 0 or 1");
   }
   if (m.t === "ready" && typeof m.ready !== "boolean") errs.push("ready.ready must be true or false");
+  if (m.t === "name" && (typeof m.name !== "string" || m.name.length > 64)) errs.push("name.name must be a short string");
   return errs;
 }
 
@@ -173,7 +176,7 @@ export function validateFull(m) {
 
 /**
  * Validate a `lobby` message: who is in the room and who is ready.
- *   {t:"lobby", you: seat|null, phase:"lobby"|"match", players:[{seat, ready, inMatch, connected}],
+ *   {t:"lobby", you: seat|null, phase:"lobby"|"match", players:[{seat, name?, wins?, ready, inMatch, connected}],
  *    min, max, scores}
  * `you` is null when every seat is taken (you are watching).
  */
